@@ -1,0 +1,22 @@
+[package]
+name = "lightimage-formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+heifer = { version = "1.7.0", default-features = false, features = ["avif", "heic"] }
+# Only for their error types, which heifer wraps without re-exporting.
+heifer-hevc-dec = { version = "1.7.0", default-features = false }
+heifer-isobmff = { version = "1.7.0", default-features = false }
+lightimage-core = { path = "../core" }
+lightimage-webp = { path = "../webp" }
+
+[dev-dependencies]
+image-webp = "0.2.4"

@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    # Release tags run CI through release.yml (workflow_call).
+    branches: ['**']
+    tags-ignore: ['v*']
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: 0.22.2
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      # Set up
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          # Kept: restore-keys reuses the previous target dir so Cargo.lock changes
+          # rebuild incrementally. Caches are 0.4-0.8 GiB each, well inside the 10 GiB
+          # limit, and GitHub evicts the least recently used.
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Cache fixtures
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/formats/tests/fixtures/downloaded
+          key: ${{ runner.os }}-fixtures-${{ hashFiles('crates/formats/tests/fixtures/downloaded.sha256') }}
+
+      - name: Fetch fixtures
+        shell: bash
+        run: bash scripts/fetch-fixtures.sh
+
+      # Check and test
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --workspace
+
+      - name: Decode times
+        run: cargo test --locked -p lightimage-formats --release -- --ignored --nocapture decode_time
+
+      # Build and measure
+
+      - name: Build
+        run: cargo build --release --locked -p lightimage --target x86_64-pc-windows-msvc
+
+      - name: Check exe size (< 5 MiB)
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/lightimage.exe'
+          $size = (Get-Item $exe).Length
+          Write-Host "$exe is $size bytes ($([math]::Round($size / 1MB, 2)) MiB)"
+          if ($size -ge 5 * 1024 * 1024) {
+            Write-Error "lightimage.exe is $size bytes, limit is 5 MiB"
+            exit 1
+          }
+
+      # Inno Setup 6 is preinstalled on the runner image (windows-2025 readme: InnoSetup 6.7.1).
+      - name: Build installer (< 3 MiB)
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'lightimage' | ForEach-Object version
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer/lightimage.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $size = (Get-Item target/lightimage-setup.exe).Length
+          Write-Host "lightimage-setup.exe is $size bytes ($([math]::Round($size / 1MB, 2)) MiB)"
+          if ($size -ge 3 * 1024 * 1024) {
+            Write-Error "lightimage-setup.exe is $size bytes, limit is 3 MiB"
+            exit 1
+          }
+
+      # Supply chain
+
+      - name: Cache cargo-deny
+        id: cargo-deny-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny.exe
+          key: ${{ runner.os }}-cargo-deny-${{ env.CARGO_DENY_VERSION }}
+
+      - name: Install cargo-deny
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --locked --version ${{ env.CARGO_DENY_VERSION }}
+
+      - name: Cargo deny
+        run: cargo deny --locked check
+
+      # Artifacts
+
+      - name: Upload exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lightimage-exe
+          path: target/x86_64-pc-windows-msvc/release/lightimage.exe
+          if-no-files-found: error
+
+      - name: Upload notices
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-notices
+          path: THIRD-PARTY-NOTICES.md
+          if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lightimage-setup
+          path: target/lightimage-setup.exe
+          if-no-files-found: error

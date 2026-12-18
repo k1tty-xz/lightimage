@@ -1,0 +1,8 @@
+# Links the part of the Visual C++ runtime that Windows lacks into the program, so it
+# runs without the redistributable; the rest comes from Windows (Microsoft's "Hybrid CRT").
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/NODEFAULTLIB:libucrt.lib",
+    "-Clink-arg=/DEFAULTLIB:ucrt.lib",
+]

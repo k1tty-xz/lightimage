@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: windows-latest
+    steps:
+      # Set up
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Check the tag
+
+      - name: Check tag matches Cargo version
+        # Tags ending in -test exist only to exercise this workflow.
+        if: ${{ !endsWith(github.ref_name, '-test') }}
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'lightimage' | ForEach-Object version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            Write-Error "tag $env:GITHUB_REF_NAME does not match Cargo version v$version"
+            exit 1
+          }
+
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Artifacts
+
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: dist
+
+      # Publish
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --generate-notes dist/lightimage.exe dist/lightimage-setup.exe dist/THIRD-PARTY-NOTICES.md
