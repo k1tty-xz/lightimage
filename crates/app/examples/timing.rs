@@ -200,25 +200,30 @@ mod windows_only {
     }
 
     fn measure(exes: &[PathBuf], files: &[PathBuf], screen: HDC) {
-        // What each image looks like in the middle of the window, once it has settled.
-        let colors: Vec<u32> = files
-            .iter()
-            .map(|file| {
-                let viewer = Viewer::start(&exes[0], file, screen);
+        // What each image looks like in the middle of each program's window, once it has
+        // settled. A few pixels more or less of title bar make another color.
+        let settled = |exe: &PathBuf| -> Vec<u32> {
+            let color = |file| {
+                let viewer = Viewer::start(exe, file, screen);
                 sleep(SETTLE);
                 viewer.color();
                 sleep(SETTLE);
                 viewer.color().expect("a window that nothing covers")
-            })
-            .collect();
-        assert!(
-            colors[0] != colors[1] && colors[1] != colors[2] && colors[0] != colors[2],
-            "the photos need different colors in the middle: {colors:x?}"
-        );
+            };
+            let colors: Vec<u32> = files.iter().map(|file| color(file)).collect();
+            assert!(
+                colors[0] != colors[1] && colors[1] != colors[2] && colors[0] != colors[2],
+                "the photos need different colors in the middle: {colors:x?}"
+            );
+            colors
+        };
+        let colors: Vec<Vec<u32>> = exes.iter().map(settled).collect();
 
         let mut all: Vec<[Vec<Option<f64>>; 4]> = vec![Default::default(); exes.len()];
         for _ in 0..RUNS {
-            for (exe, [start, next, back, early]) in exes.iter().zip(&mut all) {
+            for ((exe, colors), [start, next, back, early]) in
+                exes.iter().zip(&colors).zip(&mut all)
+            {
                 let viewer = Viewer::start(exe, &files[0], screen);
                 start.push(viewer.wait(colors[0], viewer.started));
                 sleep(SETTLE);
