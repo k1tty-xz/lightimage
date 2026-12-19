@@ -36,10 +36,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, HICON, HTCAPTION, HTCLIENT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IMAGE_ICON, IsZoomed, LR_DEFAULTCOLOR, LoadCursorW,
     LoadIconW, LoadImageW, PostQuitMessage, RegisterClassExW, SM_CXFRAME, SM_CXPADDEDBORDER,
-    SM_CXSMICON, SM_CYFRAME, SM_CYSMICON, SW_SHOWDEFAULT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPlacement,
-    SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_DESTROY, WM_DPICHANGED, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE,
+    SM_CXSMICON, SM_CYFRAME, SM_CYSMICON, SW_SHOWDEFAULT, SW_SHOWMAXIMIZED, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_DESTROY, WM_DPICHANGED,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE,
     WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
@@ -86,7 +86,8 @@ pub(crate) struct Window {
 impl Window {
     /// Creates the (hidden) main window: at the normal position of `placement` if there
     /// is one, so it starts at that monitor's DPI and [`show`] only moves it a little,
-    /// otherwise 1200 × 800 DIP, centered on the primary monitor's work area.
+    /// otherwise 1200 × 800 DIP, centered on the primary monitor's work area. If it will
+    /// be shown maximized it has that size at once, so the first decode is the right one.
     ///
     /// # Errors
     ///
@@ -124,6 +125,10 @@ impl Window {
             None => initial_rect()?,
         };
 
+        let mut style = WS_OVERLAPPEDWINDOW;
+        if placement.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0.cast_unsigned()) {
+            style |= WS_MAXIMIZE;
+        }
         // SAFETY: the class was registered above with `wndproc`; all pointers are valid
         // for the call. The slot is handed to the window, which frees it on WM_NCDESTROY.
         unsafe {
@@ -131,7 +136,7 @@ impl Window {
                 WS_EX_NOREDIRECTIONBITMAP,
                 CLASS_NAME,
                 &HSTRING::from(title),
-                WS_OVERLAPPEDWINDOW,
+                style,
                 x,
                 y,
                 width,
@@ -711,6 +716,30 @@ mod tests {
     /// Hit-tests a window that isn't fullscreen.
     fn hit(pt: POINT, client: PixelSize, dpi: u32, maximized: bool) -> u32 {
         hit_test_at(pt, client, dpi, maximized, false)
+    }
+
+    #[test]
+    fn maximized_start_has_its_size_before_it_is_shown() {
+        let placement = WINDOWPLACEMENT {
+            length: size_of_u32::<WINDOWPLACEMENT>(),
+            showCmd: SW_SHOWMAXIMIZED.0.cast_unsigned(),
+            rcNormalPosition: RECT {
+                left: 100,
+                top: 100,
+                right: 900,
+                bottom: 700,
+            },
+            ..Default::default()
+        };
+        let window = Window::create("test", Some(&placement)).unwrap();
+        let hidden = window.image_area();
+        show(window.hwnd, Some(&placement));
+        assert_eq!(hidden, window.image_area());
+        // The normal position is still the one to restore to.
+        assert_eq!(
+            window.restore_placement().rcNormalPosition,
+            placement.rcNormalPosition
+        );
     }
 
     #[test]
