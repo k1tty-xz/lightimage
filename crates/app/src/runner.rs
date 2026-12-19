@@ -60,7 +60,7 @@ const TICK_TIMER: usize = 1;
 /// the window.
 pub(crate) struct Runner {
     pub(crate) window: Window,
-    /// `None` only if recreating it after a device loss failed.
+    /// `None` only after a device loss, until a paint manages to make a new one.
     renderer: Option<Renderer>,
     pub(crate) viewer: Viewer,
     worker: DecodeWorker,
@@ -353,22 +353,23 @@ impl Runner {
         }
         let (size, title_bar) = (self.window.client_size(), self.title_bar());
         let pressed = self.press.and_then(Press::control);
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
-        // On an error the window keeps its last frame and the next paint draws again.
-        _ = renderer
-            .resize(size)
-            .and_then(|()| renderer.draw(&frame, &title_bar, pressed));
-        if renderer.device_lost() {
+        if let Some(renderer) = &mut self.renderer {
+            // On an error the window keeps its last frame and the next paint draws again.
+            _ = renderer
+                .resize(size)
+                .and_then(|()| renderer.draw(&frame, &title_bar, pressed));
+        }
+        if self.renderer.as_ref().is_none_or(Renderer::device_lost) {
             // The old composition target must be gone before a new one binds the window.
             self.renderer = None;
             self.renderer = Renderer::new(self.window.hwnd(), size).ok();
-            // The new renderer has no bitmaps: open the current file again.
-            if let Some(path) = self.viewer.current().map(Path::to_path_buf) {
-                self.handle(Event::Open(path));
+            if self.renderer.is_some() {
+                // The new renderer has no bitmaps: open the current file again.
+                if let Some(path) = self.viewer.current().map(Path::to_path_buf) {
+                    self.handle(Event::Open(path));
+                }
+                self.invalidate();
             }
-            self.invalidate();
         }
     }
 

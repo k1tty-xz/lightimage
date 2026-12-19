@@ -199,17 +199,19 @@ impl Renderer {
         unsafe {
             self.dc.SetTarget(None);
             self.d3d.Flush();
-            let resized = self.swap_chain.ResizeBuffers(
-                0,
-                size.w,
-                size.h,
-                DXGI_FORMAT_UNKNOWN,
-                DXGI_SWAP_CHAIN_FLAG(0),
-            );
+            let resized = self
+                .swap_chain
+                .ResizeBuffers(
+                    0,
+                    size.w,
+                    size.h,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )
+                .and_then(|()| set_target(&self.dc, &self.swap_chain));
             if let Err(error) = resized {
                 return self.lost_or(error.code());
             }
-            set_target(&self.dc, &self.swap_chain)?;
         }
         self.size = size;
         Ok(())
