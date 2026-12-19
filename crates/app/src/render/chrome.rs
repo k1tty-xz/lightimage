@@ -14,6 +14,8 @@ pub(crate) struct TitleBar {
     pub dpi: u32,
     /// The title bar height in physical pixels; zero in fullscreen, which has none.
     pub height: u32,
+    /// How much of that is above the screen, in a maximized window.
+    pub hidden: u32,
     /// Whether the window is the active (foreground) window.
     pub active: bool,
 }
@@ -92,7 +94,7 @@ pub(crate) const CONTROL_RADIUS_DIP: f32 = 4.0;
 /// Width of each of the three system caption buttons in DIPs, as in Windows 11.
 const CAPTION_BUTTON_DIP: u32 = 46;
 
-/// The box the title is centered in, in physical pixels: the whole title bar minus
+/// The box the title is centered in, in physical pixels: the visible title bar minus
 /// the width of the system caption buttons on each side, so the title stays centered
 /// on the window.
 #[must_use]
@@ -100,9 +102,9 @@ pub(crate) fn title_rect(client_w: u32, title_bar: &TitleBar) -> Rect {
     let inset = 3.0 * scale(CAPTION_BUTTON_DIP, title_bar.dpi) as f32;
     Rect {
         x: inset,
-        y: 0.0,
+        y: title_bar.hidden as f32,
         w: (client_w as f32 - 2.0 * inset).max(0.0),
-        h: title_bar.height as f32,
+        h: title_bar.height.saturating_sub(title_bar.hidden) as f32,
     }
 }
 
@@ -188,6 +190,7 @@ mod tests {
         TitleBar {
             dpi,
             height: scale(32, dpi),
+            hidden: 0,
             active: true,
         }
     }
@@ -205,6 +208,17 @@ mod tests {
             }
         );
         assert_eq!(title_rect(200, &title_bar(96)).w, 0.0);
+    }
+
+    #[test]
+    fn maximized_title_is_centered_in_what_is_on_the_screen() {
+        let c = TitleBar {
+            height: 49,
+            hidden: 9,
+            ..title_bar(120)
+        };
+        let r = title_rect(2560, &c);
+        assert_eq!((r.y, r.h), (9.0, 40.0));
     }
 
     #[test]

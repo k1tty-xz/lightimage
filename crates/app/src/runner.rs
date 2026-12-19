@@ -338,6 +338,7 @@ impl Runner {
         TitleBar {
             dpi: self.window.dpi(),
             height: self.window.title_bar_height(),
+            hidden: self.window.hidden_top(),
             active: self.active,
         }
     }

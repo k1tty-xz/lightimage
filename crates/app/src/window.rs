@@ -169,18 +169,24 @@ impl Window {
         client_size(self.hwnd)
     }
 
-    /// The title bar height in physical pixels: 32 DIP at the window's DPI, or 0 in
-    /// fullscreen, which has no title bar.
+    /// The title bar height in physical pixels: 32 DIP at the window's DPI plus what
+    /// [`Window::hidden_top`] takes, or 0 in fullscreen, which has no title bar.
     #[must_use]
     pub(crate) fn title_bar_height(&self) -> u32 {
-        title_bar_height_at(self.dpi(), self.is_fullscreen())
+        title_bar_height_at(self.dpi(), is_maximized(self.hwnd), self.is_fullscreen())
+    }
+
+    /// How much of the title bar is above the screen, in physical pixels.
+    #[must_use]
+    pub(crate) fn hidden_top(&self) -> u32 {
+        hidden_top_at(self.dpi(), is_maximized(self.hwnd))
     }
 
     /// The image area below the title bar (the whole client in fullscreen), in
     /// physical pixels.
     #[must_use]
     pub(crate) fn image_area(&self) -> Size {
-        image_area_at(self.client_size(), self.dpi(), self.is_fullscreen())
+        image_area_at(self.client_size(), self.title_bar_height())
     }
 
     /// Whether the window is fullscreen.
@@ -282,22 +288,30 @@ fn small_icon(instance: HINSTANCE) -> Result<HICON> {
 }
 
 /// The title bar height in physical pixels at `dpi`: none in fullscreen.
-fn title_bar_height_at(dpi: u32, fullscreen: bool) -> u32 {
+fn title_bar_height_at(dpi: u32, maximized: bool, fullscreen: bool) -> u32 {
     if fullscreen {
         0
     } else {
-        scale(TITLE_BAR_DIP, dpi)
+        scale(TITLE_BAR_DIP, dpi) + hidden_top_at(dpi, maximized)
+    }
+}
+
+/// How much of the client area is above the screen: a maximized window hangs off the
+/// monitor by its frame. The system draws its buttons below that, at their full height.
+fn hidden_top_at(dpi: u32, maximized: bool) -> u32 {
+    if maximized {
+        frame_thickness(dpi).1.unsigned_abs()
+    } else {
+        0
     }
 }
 
 /// The image area of a `client`-sized client area: all of it below the title bar.
 #[must_use]
-pub(crate) fn image_area_at(client: PixelSize, dpi: u32, fullscreen: bool) -> Size {
+pub(crate) fn image_area_at(client: PixelSize, title_bar: u32) -> Size {
     Size {
         w: client.w as f32,
-        h: client
-            .h
-            .saturating_sub(title_bar_height_at(dpi, fullscreen)) as f32,
+        h: client.h.saturating_sub(title_bar) as f32,
     }
 }
 
@@ -347,7 +361,7 @@ pub(crate) fn hit_test_at(
     }
     let (x, y) = (i64::from(pt.x), i64::from(pt.y));
     let width = i64::from(client.w);
-    let title = i64::from(scale(TITLE_BAR_DIP, dpi));
+    let title = i64::from(title_bar_height_at(dpi, maximized, fullscreen));
     let border = i64::from(scale(RESIZE_BORDER_DIP, dpi));
 
     if !maximized && y < border {
@@ -611,8 +625,8 @@ unsafe fn default_handling(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
             // A maximized window hangs off the monitor by the frame on every side. The
             // top is left in the client area all the same: with any non-client strip
             // there, DWM stops hit-testing the caption buttons it draws, so they lose
-            // their hover, press and snap layouts. The title bar is drawn from the
-            // window's top edge, like the system buttons.
+            // their hover, press and snap layouts. The title bar is taller by it instead
+            // (`hidden_top_at`).
             if is_maximized(hwnd) {
                 leave_auto_hide_gap(client);
             }
@@ -752,7 +766,7 @@ mod tests {
     #[test]
     fn image_area_full_in_fullscreen() {
         assert_eq!(
-            image_area_at(CLIENT_144, 144, true),
+            image_area_at(CLIENT_144, title_bar_height_at(144, false, true)),
             Size {
                 w: 1800.0,
                 h: 1200.0
@@ -760,12 +774,26 @@ mod tests {
         );
         // Not fullscreen: the 48 px title bar at 144 DPI is taken off the top.
         assert_eq!(
-            image_area_at(CLIENT_144, 144, false),
+            image_area_at(CLIENT_144, title_bar_height_at(144, false, false)),
             Size {
                 w: 1800.0,
                 h: 1152.0
             }
         );
+    }
+
+    #[test]
+    fn maximized_title_bar_is_as_tall_on_the_screen() {
+        for dpi in [96, 120, 144, 192] {
+            // The frame is what a maximized window has above the screen.
+            let above = frame_thickness(dpi).1;
+            assert!(above > 0);
+            let bottom = above + to_i32(scale(TITLE_BAR_DIP, dpi));
+            let height = title_bar_height_at(dpi, true, false);
+            assert_eq!(to_i32(height), bottom, "{dpi} DPI");
+            assert_eq!(hit(at(600, bottom - 1), CLIENT_96, dpi, true), HTCAPTION);
+            assert_eq!(hit(at(600, bottom), CLIENT_96, dpi, true), HTCLIENT);
+        }
     }
 
     #[test]
