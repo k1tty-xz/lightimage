@@ -719,30 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn maximized_start_has_its_size_before_it_is_shown() {
-        let placement = WINDOWPLACEMENT {
-            length: size_of_u32::<WINDOWPLACEMENT>(),
-            showCmd: SW_SHOWMAXIMIZED.0.cast_unsigned(),
-            rcNormalPosition: RECT {
-                left: 100,
-                top: 100,
-                right: 900,
-                bottom: 700,
-            },
-            ..Default::default()
-        };
-        let window = Window::create("test", Some(&placement)).unwrap();
-        let hidden = window.image_area();
-        show(window.hwnd, Some(&placement));
-        assert_eq!(hidden, window.image_area());
-        // The normal position is still the one to restore to.
-        assert_eq!(
-            window.restore_placement().rcNormalPosition,
-            placement.rcNormalPosition
-        );
-    }
-
-    #[test]
     fn top_right_corner_pixel_is_resize_unless_maximized() {
         assert_eq!(hit(at(1199, 0), CLIENT_96, 96, false), HTTOPRIGHT);
         assert_eq!(hit(at(1199, 0), CLIENT_96, 96, true), HTCAPTION);

@@ -35,7 +35,6 @@ use windows::core::w;
 
 use crate::backdrop::apply_backdrop;
 use crate::modal::{DeferredQueue, send_path};
-use crate::render::Renderer;
 use crate::runner::Runner;
 use crate::window::{CLASS_NAME, Window};
 
@@ -100,9 +99,14 @@ fn start(path: Option<&Path>) -> windows::core::Result<(HWND, DeferredQueue)> {
     let placement = settings::load_placement();
     let window = Window::create("lightimage", placement.as_ref())?;
     let hwnd = window.hwnd();
+    let mut runner = Runner::new(window);
+    // Decoding needs no graphics, so it runs while they start.
+    if let Some(path) = path {
+        runner.open(path);
+    }
     // Without a handler the window would sit there taking launches' paths for nothing.
-    let renderer = apply_backdrop(hwnd)
-        .and_then(|()| Renderer::new(hwnd, window.client_size()))
+    apply_backdrop(hwnd)
+        .and_then(|()| runner.start_graphics())
         .inspect_err(|_| {
             // SAFETY: our own window, created above on this thread.
             _ = unsafe { DestroyWindow(hwnd) };
@@ -113,10 +117,6 @@ fn start(path: Option<&Path>) -> windows::core::Result<(HWND, DeferredQueue)> {
         })?;
     // SAFETY: our own live window; files dropped on it arrive as WM_DROPFILES.
     unsafe { DragAcceptFiles(hwnd, true) };
-    let mut runner = Runner::new(window, renderer);
-    if let Some(path) = path {
-        runner.open(path);
-    }
     let deferred = runner.deferred_queue();
     window::set_handler(hwnd, Box::new(runner));
     window::show(hwnd, placement.as_ref());
