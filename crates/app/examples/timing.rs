@@ -1,11 +1,11 @@
 //! Times the built viewer from the outside, as a user sees it: from starting it to the
 //! first correct pixel, and from an arrow key to the next image. Also its memory.
 //!
-//! `timing lightimage.exe PHOTO PHOTO PHOTO`: three photos with different colors in the
-//! middle (the HEIC test fixtures will do), which it copies to a temporary folder and
-//! converts to JPEG and PNG. Close lightimage first, and leave the mouse and keyboard
-//! alone meanwhile: the window must stay in front. The viewer is killed, never closed,
-//! so it doesn't save its window's place.
+//! `timing PHOTO PHOTO PHOTO lightimage.exe [other.exe]`: three photos with different colors
+//! in the middle (the HEIC test fixtures will do), which it copies to a temporary folder and
+//! converts to JPEG and PNG. With two programs, as before and after a change, they take
+//! turns. Close lightimage first. The window is kept in front; the viewer is killed, never
+//! closed, so it doesn't save its window's place.
 //!
 //! Each time comes from reading one pixel off the screen over and over, so it includes the
 //! wait for the monitor: compare times with each other, to about one frame (17 ms).
@@ -27,7 +27,7 @@ mod windows_only {
     use std::time::{Duration, Instant};
 
     use lightimage::decode_file;
-    use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
+    use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{ClientToScreen, GetDC, GetPixel, HDC};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::Win32::System::ProcessStatus::{
@@ -38,14 +38,15 @@ mod windows_only {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_LEFT, VK_RIGHT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClientRect, PostMessageW, WM_KEYDOWN,
+        FindWindowW, GetClientRect, HWND_TOPMOST, IsZoomed, PostMessageW, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_KEYDOWN, WindowFromPoint,
     };
     use windows::core::w;
 
-    const RUNS: usize = 10;
-    const TIMEOUT: Duration = Duration::from_secs(10);
+    const RUNS: usize = 6;
+    const TIMEOUT: Duration = Duration::from_secs(3);
     /// Long enough for the first image and the preload to be done.
-    const SETTLE: Duration = Duration::from_millis(2500);
+    const SETTLE: Duration = Duration::from_millis(1500);
 
     /// The running viewer, killed when dropped.
     struct Viewer {
@@ -77,8 +78,8 @@ mod windows_only {
             unsafe { FindWindowW(w!("lightimage.main"), None) }.ok()
         }
 
-        /// The screen's color in the middle of the window.
-        fn color(&self) -> Option<COLORREF> {
+        /// The screen's color in the middle of the window, once nothing covers it.
+        fn color(&self) -> Option<u32> {
             let hwnd = Self::window()?;
             let mut rect = RECT::default();
             // SAFETY: `rect` and `middle` are live locals; a window that is gone fails.
@@ -89,17 +90,24 @@ mod windows_only {
                     y: rect.bottom / 2,
                 };
                 ClientToScreen(hwnd, &raw mut middle).ok().ok()?;
-                Some(GetPixel(self.screen, middle.x, middle.y))
+                if WindowFromPoint(middle) != hwnd {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).ok()?;
+                    return None;
+                }
+                Some(GetPixel(self.screen, middle.x, middle.y).0)
             }
         }
 
-        /// How long after `from` the middle of the window has `color`.
-        fn wait(&self, color: COLORREF, from: Instant) -> Option<f64> {
+        /// How long after `from` the middle of the window has `color`. If it never does, says
+        /// what is there instead.
+        fn wait(&self, color: u32, from: Instant) -> Option<f64> {
             while from.elapsed() < TIMEOUT {
                 if self.color() == Some(color) {
                     return Some(from.elapsed().as_secs_f64() * 1e3);
                 }
             }
+            println!("    missed {color:06x}, saw {:06x?}", self.color());
             None
         }
 
@@ -170,14 +178,28 @@ mod windows_only {
         files.collect()
     }
 
-    fn measure(exe: &Path, files: &[PathBuf], screen: HDC) {
+    /// The window's size, and whether it is maximized.
+    fn window_size() -> String {
+        let hwnd = Viewer::window().expect("the window");
+        let mut rect = RECT::default();
+        // SAFETY: a window of another process, and a live local.
+        let maximized = unsafe {
+            GetClientRect(hwnd, &raw mut rect).expect("its size");
+            IsZoomed(hwnd).as_bool()
+        };
+        format!("{}x{}, maximized: {maximized}", rect.right, rect.bottom)
+    }
+
+    fn measure(exes: &[PathBuf], files: &[PathBuf], screen: HDC) {
         // What each image looks like in the middle of the window, once it has settled.
-        let colors: Vec<COLORREF> = files
+        let colors: Vec<u32> = files
             .iter()
             .map(|file| {
-                let viewer = Viewer::start(exe, file, screen);
+                let viewer = Viewer::start(&exes[0], file, screen);
                 sleep(SETTLE);
-                viewer.color().expect("the window")
+                viewer.color();
+                sleep(SETTLE);
+                viewer.color().expect("a window that nothing covers")
             })
             .collect();
         assert!(
@@ -185,42 +207,44 @@ mod windows_only {
             "the photos need different colors in the middle: {colors:x?}"
         );
 
-        let start = |file: usize| Viewer::start(exe, &files[file], screen);
-        let cold = (0..RUNS).map(|_| {
-            let viewer = start(0);
-            viewer.wait(colors[0], viewer.started)
-        });
-        report("start to first correct pixel", cold.collect());
-
-        let (mut preloaded, mut back, mut early) = (Vec::new(), Vec::new(), Vec::new());
+        let mut all: Vec<[Vec<Option<f64>>; 4]> = vec![Default::default(); exes.len()];
         for _ in 0..RUNS {
-            let viewer = start(0);
-            sleep(SETTLE);
-            preloaded.push(viewer.wait(colors[1], Viewer::press(VK_RIGHT)));
-            sleep(SETTLE);
-            back.push(viewer.wait(colors[0], Viewer::press(VK_LEFT)));
-            drop(viewer);
-            // Pressed as soon as the first image shows, so nothing is preloaded yet.
-            let viewer = start(0);
-            viewer.wait(colors[0], viewer.started);
-            early.push(viewer.wait(colors[1], Viewer::press(VK_RIGHT)));
+            for (exe, [start, next, back, early]) in exes.iter().zip(&mut all) {
+                let viewer = Viewer::start(exe, &files[0], screen);
+                start.push(viewer.wait(colors[0], viewer.started));
+                sleep(SETTLE);
+                next.push(viewer.wait(colors[1], Viewer::press(VK_RIGHT)));
+                sleep(SETTLE);
+                back.push(viewer.wait(colors[0], Viewer::press(VK_LEFT)));
+                drop(viewer);
+                // Pressed as soon as the first image shows, so nothing is preloaded yet.
+                let viewer = Viewer::start(exe, &files[0], screen);
+                let shown = viewer.wait(colors[0], viewer.started);
+                let next = || viewer.wait(colors[1], Viewer::press(VK_RIGHT));
+                early.push(shown.and_then(|_| next()));
+                start.push(shown);
+            }
         }
-        report("next image, preloaded", preloaded);
-        report("back to the previous image", back);
-        report("next image, pressed at once", early);
-
-        let viewer = start(0);
-        sleep(SETTLE);
-        let (now, peak) = viewer.memory();
-        println!("  memory at rest {now} MB (private working set), peak {peak} MB (private bytes)");
+        for (exe, [start, next, back, early]) in exes.iter().zip(all) {
+            let viewer = Viewer::start(exe, &files[0], screen);
+            sleep(SETTLE);
+            println!(" {}, {}", exe.display(), window_size());
+            report("start to first correct pixel", start);
+            report("next image, preloaded", next);
+            report("back to the previous image", back);
+            report("next image, pressed at once", early);
+            let (now, peak) = viewer.memory();
+            println!(
+                "  memory at rest {now} MB (private working set), peak {peak} MB (private bytes)"
+            );
+        }
     }
 
     pub fn main() {
         let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-        let [exe, photos @ ..] = args.as_slice() else {
-            panic!("usage: timing lightimage.exe PHOTO PHOTO PHOTO");
+        let Some((photos, exes @ [_, ..])) = args.split_at_checked(3) else {
+            panic!("usage: timing PHOTO PHOTO PHOTO lightimage.exe [other.exe]");
         };
-        assert_eq!(photos.len(), 3, "three photos");
         assert!(Viewer::window().is_none(), "close lightimage first");
         // SAFETY: set before any window or screen call, and COM before any WIC call.
         let screen = unsafe {
@@ -235,7 +259,7 @@ mod windows_only {
         for ext in ["jpg", "heic", "png"] {
             println!("{ext}");
             let files = prepare(photos, &dir.join(ext), ext);
-            measure(exe, &files, screen);
+            measure(exes, &files, screen);
         }
         _ = std::fs::remove_dir_all(dir);
     }
