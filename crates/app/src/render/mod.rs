@@ -78,7 +78,7 @@ pub(crate) struct Renderer {
     checkerboard: Checkerboard,
     text: Text,
     brush: ID2D1SolidColorBrush,
-    muted: ID2D1SolidColorBrush,
+    secondary: ID2D1SolidColorBrush,
     bitmaps: BitmapStore,
     /// The swap chain's buffer size.
     size: PixelSize,
@@ -140,7 +140,7 @@ impl Renderer {
 
             set_target(&dc, &swap_chain)?;
             let brush = dc.CreateSolidColorBrush(&chrome::TEXT.into(), None)?;
-            let muted = dc.CreateSolidColorBrush(&chrome::MUTED.into(), None)?;
+            let secondary = dc.CreateSolidColorBrush(&chrome::SECONDARY.into(), None)?;
             let checkerboard = Checkerboard::new(&dc)?;
 
             Ok(Self {
@@ -156,7 +156,7 @@ impl Renderer {
                 checkerboard,
                 text: Text::new()?,
                 brush,
-                muted,
+                secondary,
                 size,
                 requested: size,
                 device_lost: false,
@@ -284,7 +284,7 @@ impl Renderer {
                 self.draw_layout(&title, title_box, scale, color);
             }
             if let Some(message) = &message {
-                self.draw_layout(message, image_area, scale, chrome::MUTED);
+                self.draw_layout(message, image_area, scale, chrome::SECONDARY);
             }
             draw_panes(&self.dc, &self.brush, &panes, scale);
 
@@ -306,7 +306,7 @@ impl Renderer {
         self.device_lost
     }
 
-    /// The title and, when known, `"  12 / 48"` in the muted color.
+    /// The title and, when known, `"  12 / 48"`, in the secondary color in an active window.
     fn title_layout(
         &self,
         frame: &Frame,
@@ -322,13 +322,13 @@ impl Renderer {
         let layout = self
             .text
             .layout(&text, &self.text.caption, rect.w * scale, rect.h * scale)?;
-        if !position.is_empty() {
+        if title_bar.active && !position.is_empty() {
             let range = DWRITE_TEXT_RANGE {
                 startPosition: utf16_len(&name),
                 length: utf16_len(&position),
             };
             // SAFETY: the brush is a live Direct2D resource, used as the drawing effect.
-            unsafe { layout.SetDrawingEffect(&self.muted, range)? };
+            unsafe { layout.SetDrawingEffect(&self.secondary, range)? };
         }
         Ok(layout)
     }
