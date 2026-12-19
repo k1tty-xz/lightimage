@@ -12,8 +12,6 @@ use crate::geometry::{PixelSize, Point, Rotation, Size, View, WHEEL_STEP, fit_sc
 const EMPTY_MESSAGE: &str = "Drop an image here or press Ctrl+O";
 const NO_IMAGES_MESSAGE: &str = "No images in this folder";
 const NO_FILE_TITLE: &str = "lightimage";
-/// How much bigger than the decode the image may be shown before decoding again.
-const REDECODE_SLACK: f32 = 1.1;
 /// How long the controls stay after the last pointer move.
 const HIDE_AFTER_MS: u64 = 1500;
 /// How long a notice shows.
@@ -636,7 +634,7 @@ impl Viewer {
         }
     }
 
-    /// Whether a display decode now would come out notably bigger than the one shown,
+    /// Whether a display decode now would come out bigger than the one shown,
     /// or nothing was requested yet.
     fn needs_display_decode(&self) -> bool {
         if display_max(self.viewport, self.view.rotation).is_none() {
@@ -665,7 +663,7 @@ impl Viewer {
         effects
     }
 
-    /// Whether the view shows the image notably bigger than its display-size decode.
+    /// Whether the view shows the image bigger than its display-size decode.
     fn wants_full(&self) -> bool {
         self.shown.as_ref().is_some_and(|(_, info)| {
             !info.animated
@@ -674,11 +672,13 @@ impl Viewer {
         })
     }
 
-    /// Whether the shown image at `scale` is notably bigger than its decode.
+    /// Whether the shown image at `scale` is bigger than its decode, by more than the pixel
+    /// that rounding can make.
     fn shown_bigger_than_decoded(&self, scale: f32) -> bool {
-        self.shown.as_ref().is_some_and(|(_, info)| {
-            scale * info.full.w as f32 > info.decoded.w as f32 * REDECODE_SLACK
-        })
+        let side = |size: PixelSize| size.w.max(size.h) as f32;
+        self.shown
+            .as_ref()
+            .is_some_and(|(_, info)| scale * side(info.full) > side(info.decoded) + 1.0)
     }
 
     /// Requests full resolution if the view needs it and it wasn't asked for yet.

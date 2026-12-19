@@ -5,7 +5,7 @@ use lightimage_core::chrome::{ControlId, Layout};
 use lightimage_core::effect::{DecodeRequest, Effect, RequestId};
 use lightimage_core::event::{Command, DecodeError, DecodedInfo, Event, FileInfo};
 use lightimage_core::frame::{Frame, InfoCard};
-use lightimage_core::geometry::{PixelSize, Point, Rect, Rotation, Size, WHEEL_STEP};
+use lightimage_core::geometry::{PixelSize, Point, Rect, Rotation, Size, WHEEL_STEP, fit_within};
 use lightimage_core::viewer::Viewer;
 
 fn by_name(a: &str, b: &str) -> Ordering {
@@ -231,6 +231,37 @@ fn resize_bigger_requests_redecode() {
     let mut v = opened(1000.0, 600.0);
     v.handle(decoded(1, (4000, 2400), (1000, 600)));
     assert_eq!(decodes(&v.handle(resized(500.0, 300.0))), NO_DECODES);
+}
+
+/// Fullscreen adds only the title bar and the taskbar to a maximized window.
+#[test]
+fn fullscreen_from_maximized_redecodes() {
+    for (full, at_first) in [
+        ((4032, 3024), (1333, 1000)),
+        ((3024, 4032), (750, 1000)),
+        // So narrow that its width alone hardly changes.
+        ((100, 10000), (10, 1000)),
+    ] {
+        let mut v = opened(1920.0, 1000.0);
+        v.handle(decoded(1, full, at_first));
+        let effects = v.handle(resized(1920.0, 1080.0));
+        assert_eq!(decodes(&effects)[0].max, Some(size(1920, 1080)));
+    }
+}
+
+/// Or the viewer would decode the same file over and over.
+#[test]
+fn a_decode_that_fits_the_window_is_not_repeated() {
+    for full in [(4032, 3024), (3024, 4032), (4031, 7), (7, 4031), (3, 2)] {
+        for (w, h) in [(1920.0, 1080.0), (1013.4, 611.7), (333.0, 2000.5)] {
+            let mut v = Viewer::new(by_name);
+            v.handle(resized(w, h));
+            let effects = v.handle(Event::Open(file("a.jpg")));
+            let fitted = fit_within(size(full.0, full.1), decodes(&effects)[0].max.unwrap());
+            let effects = v.handle(decoded(1, full, (fitted.w, fitted.h)));
+            assert_eq!(decodes(&effects), NO_DECODES, "{full:?} in {w} x {h}");
+        }
+    }
 }
 
 #[test]
