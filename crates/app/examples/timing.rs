@@ -20,6 +20,7 @@ fn main() {
 
 #[cfg(windows)]
 mod windows_only {
+    use std::cell::Cell;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command};
@@ -38,8 +39,9 @@ mod windows_only {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_LEFT, VK_RIGHT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClientRect, HWND_TOPMOST, IsZoomed, PostMessageW, SWP_ASYNCWINDOWPOS,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_KEYDOWN, WindowFromPoint,
+        FindWindowW, GetClientRect, HWND_TOPMOST, IsWindowVisible, IsZoomed, PostMessageW,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_KEYDOWN,
+        WindowFromPoint,
     };
     use windows::core::w;
 
@@ -53,6 +55,8 @@ mod windows_only {
         process: Child,
         started: Instant,
         screen: HDC,
+        /// Whether it was asked to come to the front.
+        asked: Cell<bool>,
     }
 
     impl Drop for Viewer {
@@ -70,6 +74,7 @@ mod windows_only {
                 process,
                 started,
                 screen,
+                asked: Cell::new(false),
             }
         }
 
@@ -91,8 +96,12 @@ mod windows_only {
                 };
                 ClientToScreen(hwnd, &raw mut middle).ok().ok()?;
                 if WindowFromPoint(middle) != hwnd {
-                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-                    SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).ok()?;
+                    // Only once: each request waits in the viewer's message queue, and
+                    // thousands of them would hold up its start.
+                    if IsWindowVisible(hwnd).as_bool() && !self.asked.replace(true) {
+                        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                        SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).ok()?;
+                    }
                     return None;
                 }
                 Some(GetPixel(self.screen, middle.x, middle.y).0)
