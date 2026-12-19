@@ -24,11 +24,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device,
-    ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -78,7 +79,7 @@ pub(crate) struct Renderer {
     checkerboard: Checkerboard,
     text: Text,
     brush: ID2D1SolidColorBrush,
-    muted: ID2D1SolidColorBrush,
+    secondary: ID2D1SolidColorBrush,
     bitmaps: BitmapStore,
     /// The swap chain's buffer size.
     size: PixelSize,
@@ -140,7 +141,7 @@ impl Renderer {
 
             set_target(&dc, &swap_chain)?;
             let brush = dc.CreateSolidColorBrush(&chrome::TEXT.into(), None)?;
-            let muted = dc.CreateSolidColorBrush(&chrome::MUTED.into(), None)?;
+            let secondary = dc.CreateSolidColorBrush(&chrome::SECONDARY.into(), None)?;
             let checkerboard = Checkerboard::new(&dc)?;
 
             Ok(Self {
@@ -156,7 +157,7 @@ impl Renderer {
                 checkerboard,
                 text: Text::new()?,
                 brush,
-                muted,
+                secondary,
                 size,
                 requested: size,
                 device_lost: false,
@@ -199,17 +200,19 @@ impl Renderer {
         unsafe {
             self.dc.SetTarget(None);
             self.d3d.Flush();
-            let resized = self.swap_chain.ResizeBuffers(
-                0,
-                size.w,
-                size.h,
-                DXGI_FORMAT_UNKNOWN,
-                DXGI_SWAP_CHAIN_FLAG(0),
-            );
+            let resized = self
+                .swap_chain
+                .ResizeBuffers(
+                    0,
+                    size.w,
+                    size.h,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )
+                .and_then(|()| set_target(&self.dc, &self.swap_chain));
             if let Err(error) = resized {
                 return self.lost_or(error.code());
             }
-            set_target(&self.dc, &self.swap_chain)?;
         }
         self.size = size;
         Ok(())
@@ -272,7 +275,15 @@ impl Renderer {
 
             if let Some((bitmap, dest, rotation, checkerboard)) = image {
                 let checkerboard = checkerboard.then_some(&self.checkerboard);
-                draw_image(&self.dc, bitmap, dest, rotation, checkerboard, dpi);
+                draw_image(
+                    &self.dc,
+                    bitmap,
+                    image_area,
+                    dest,
+                    rotation,
+                    checkerboard,
+                    dpi,
+                );
             }
 
             if title_bar.height > 0 {
@@ -282,7 +293,7 @@ impl Renderer {
                 self.draw_layout(&title, title_box, scale, color);
             }
             if let Some(message) = &message {
-                self.draw_layout(message, image_area, scale, chrome::MUTED);
+                self.draw_layout(message, image_area, scale, chrome::SECONDARY);
             }
             draw_panes(&self.dc, &self.brush, &panes, scale);
 
@@ -304,7 +315,7 @@ impl Renderer {
         self.device_lost
     }
 
-    /// The title and, when known, `"  12 / 48"` in the muted color.
+    /// The title and, when known, `"  12 / 48"`, in the secondary color in an active window.
     fn title_layout(
         &self,
         frame: &Frame,
@@ -320,13 +331,13 @@ impl Renderer {
         let layout = self
             .text
             .layout(&text, &self.text.caption, rect.w * scale, rect.h * scale)?;
-        if !position.is_empty() {
+        if title_bar.active && !position.is_empty() {
             let range = DWRITE_TEXT_RANGE {
                 startPosition: utf16_len(&name),
                 length: utf16_len(&position),
             };
             // SAFETY: the brush is a live Direct2D resource, used as the drawing effect.
-            unsafe { layout.SetDrawingEffect(&self.muted, range)? };
+            unsafe { layout.SetDrawingEffect(&self.secondary, range)? };
         }
         Ok(layout)
     }
@@ -470,10 +481,11 @@ fn image_transform(dest: Rect, rotation: Rotation, bitmap: PixelSize) -> Matrix3
     }
 }
 
-/// Draws `bitmap` turned by `rotation` into `dest` (client pixels), over the checkerboard
-/// of `checkerboard` when given. It draws with the context at 96 DPI, where a DIP is a
-/// pixel, so a bitmap pixel lands on one screen pixel; then it restores `dpi`, the
-/// context's DPI.
+/// Draws `bitmap` turned by `rotation` into `dest`, over the checkerboard of `checkerboard`
+/// when given. `area` (client pixels, like `dest`) cuts it off, so that a zoomed image
+/// doesn't cover the title bar and the system's buttons there. It draws with the context at
+/// 96 DPI, where a DIP is a pixel, so a bitmap pixel lands on one screen pixel; then it
+/// restores `dpi`, the context's DPI.
 ///
 /// # Safety
 ///
@@ -482,6 +494,7 @@ fn image_transform(dest: Rect, rotation: Rotation, bitmap: PixelSize) -> Matrix3
 unsafe fn draw_image(
     dc: &ID2D1DeviceContext,
     bitmap: &ID2D1Bitmap1,
+    area: Rect,
     dest: Rect,
     rotation: Rotation,
     checkerboard: Option<&Checkerboard>,
@@ -494,6 +507,7 @@ unsafe fn draw_image(
         // At 96 DPI a DIP is a pixel, so the transform is in pixels: at 100 % and Fit
         // it is a whole-pixel move (and a quarter turn), with no scale to round.
         dc.SetDpi(DEFAULT_DPI as f32, DEFAULT_DPI as f32);
+        dc.PushAxisAlignedClip(&d2d_rect(area), D2D1_ANTIALIAS_MODE_ALIASED);
         if let Some(checkerboard) = checkerboard {
             checkerboard.draw(dc, d2d_rect(dest), CHECKER_DIP * dpi / DEFAULT_DPI as f32);
         }
@@ -511,6 +525,7 @@ unsafe fn draw_image(
             None,
         );
         dc.SetTransform(&Matrix3x2::identity());
+        dc.PopAxisAlignedClip();
         dc.SetDpi(dpi, dpi);
     }
 }

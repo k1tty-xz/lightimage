@@ -59,6 +59,8 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 heifer = { version = "1.7.0", default-features = false, features = ["avif"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff"] }
 tempfile = "3.27.0"
+# For the memory figures of examples/timing.rs.
+windows = { version = "0.62.2", features = ["Win32_System_ProcessStatus"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

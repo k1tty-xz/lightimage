@@ -66,7 +66,13 @@ pub fn info(bytes: &[u8]) -> Result<Info, Error> {
 /// If the file is damaged or an animation, or there isn't enough memory.
 pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     const TOO_LARGE: Error = Error("image too large");
+    /// The largest side a still can have (14 bits). Only a file without a picture claims
+    /// more, and would get gigabytes of memory for it.
+    const MAX_SIDE: u32 = 1 << 14;
     let Info { width, height, .. } = info(bytes)?;
+    if width.max(height) > MAX_SIDE {
+        return Err(TOO_LARGE);
+    }
     let stride = c_int::try_from(u64::from(width) * 4).map_err(|_| TOO_LARGE)?;
     let len = usize::try_from(u64::from(width) * u64::from(height) * 4).map_err(|_| TOO_LARGE)?;
     let mut rgba = Vec::new();

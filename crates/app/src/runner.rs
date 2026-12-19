@@ -21,6 +21,7 @@ use lightimage_formats::Decoded;
 use lightimage_formats::animation::Animation;
 use lightimage_formats::pixels::CpuImage;
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Direct3D11::D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::Memory::{
     SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
@@ -60,7 +61,7 @@ const TICK_TIMER: usize = 1;
 /// the window.
 pub(crate) struct Runner {
     pub(crate) window: Window,
-    /// `None` only if recreating it after a device loss failed.
+    /// `None` only after a device loss, until a paint manages to make a new one.
     renderer: Option<Renderer>,
     pub(crate) viewer: Viewer,
     worker: DecodeWorker,
@@ -88,14 +89,15 @@ pub(crate) struct Runner {
 }
 
 impl Runner {
-    /// Starts the decode worker and tells the viewer the window's size.
+    /// Starts the decode worker and tells the viewer the window's size. Nothing is drawn
+    /// until [`Self::start_graphics`].
     #[must_use]
-    pub(crate) fn new(window: Window, renderer: Renderer) -> Self {
+    pub(crate) fn new(window: Window) -> Self {
         let results = Arc::new(Mutex::new(VecDeque::new()));
         let mut runner = Self {
             worker: DecodeWorker::spawn(window.hwnd(), Arc::clone(&results)),
             window,
-            renderer: Some(renderer),
+            renderer: None,
             viewer: Viewer::new(str_cmp_logical),
             results,
             deferred: Rc::default(),
@@ -111,6 +113,19 @@ impl Runner {
         };
         runner.resized();
         runner
+    }
+
+    /// Creates the renderer, then takes what was decoded meanwhile: the message that says
+    /// so may have come before the window had its handler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the graphics error if the renderer can't be created.
+    pub(crate) fn start_graphics(&mut self) -> windows::core::Result<()> {
+        let renderer = Renderer::new(self.window.hwnd(), self.window.client_size())?;
+        self.renderer = Some(renderer);
+        self.drain_results();
+        Ok(())
     }
 
     /// Tells the viewer the window's DPI scale and image area, which change together.
@@ -167,15 +182,13 @@ impl Runner {
                 spawn_scan(self.window.hwnd(), Arc::clone(&self.results), folder);
             }
             Effect::Decode(request) => {
-                // Without a renderer nothing can be shown, so nothing is decoded.
-                if let Some(renderer) = &mut self.renderer {
-                    self.pending.push(request.id);
-                    if request.preload {
-                        self.preload = Some(request.id);
-                    }
-                    self.worker
-                        .request(request, renderer.bitmaps().max_texture_size());
+                self.pending.push(request.id);
+                if request.preload {
+                    self.preload = Some(request.id);
                 }
+                // The limit of every graphics card Windows 11 runs on (DirectX 12).
+                self.worker
+                    .request(request, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
             }
             Effect::Discard(id) => {
                 if let Some(renderer) = &mut self.renderer {
@@ -197,9 +210,11 @@ impl Runner {
             Effect::ShowOpenDialog => self.defer(Deferred::OpenDialog),
             Effect::ShowInExplorer(path) => self.defer(Deferred::ShowInExplorer(path)),
             Effect::CopyImage(path) => self.worker.copy(path),
-            // The viewer has already said "Path copied"; a failure (another window has
-            // the clipboard open) only leaves the clipboard as it was.
-            Effect::CopyPath(path) => _ = shell::copy_path(self.window.hwnd(), &path),
+            // Fails when another window has the clipboard open.
+            Effect::CopyPath(path) => {
+                let copied = shell::copy_path(self.window.hwnd(), &path).is_ok();
+                self.handle(Event::PathCopied(copied));
+            }
             Effect::ReadInfo(path) => {
                 spawn_info(self.window.hwnd(), Arc::clone(&self.results), path);
             }
@@ -336,6 +351,7 @@ impl Runner {
         TitleBar {
             dpi: self.window.dpi(),
             height: self.window.title_bar_height(),
+            hidden: self.window.hidden_top(),
             active: self.active,
         }
     }
@@ -351,22 +367,23 @@ impl Runner {
         }
         let (size, title_bar) = (self.window.client_size(), self.title_bar());
         let pressed = self.press.and_then(Press::control);
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
-        // On an error the window keeps its last frame and the next paint draws again.
-        _ = renderer
-            .resize(size)
-            .and_then(|()| renderer.draw(&frame, &title_bar, pressed));
-        if renderer.device_lost() {
+        if let Some(renderer) = &mut self.renderer {
+            // On an error the window keeps its last frame and the next paint draws again.
+            _ = renderer
+                .resize(size)
+                .and_then(|()| renderer.draw(&frame, &title_bar, pressed));
+        }
+        if self.renderer.as_ref().is_none_or(Renderer::device_lost) {
             // The old composition target must be gone before a new one binds the window.
             self.renderer = None;
             self.renderer = Renderer::new(self.window.hwnd(), size).ok();
-            // The new renderer has no bitmaps: open the current file again.
-            if let Some(path) = self.viewer.current().map(Path::to_path_buf) {
-                self.handle(Event::Open(path));
+            if self.renderer.is_some() {
+                // The new renderer has no bitmaps: open the current file again.
+                if let Some(path) = self.viewer.current().map(Path::to_path_buf) {
+                    self.handle(Event::Open(path));
+                }
+                self.invalidate();
             }
-            self.invalidate();
         }
     }
 
@@ -529,7 +546,62 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, WINDOWPLACEMENT};
+
     use super::*;
+    use crate::size_of_u32;
+    use crate::window::show;
+
+    /// The start of a window that opens maximized. One test, as a process can register
+    /// the window's class only once.
+    #[test]
+    fn photo_decoded_before_the_graphics_start_is_shown_and_not_decoded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.png");
+        image::RgbImage::new(800, 600).save(&photo).unwrap();
+        let placement = WINDOWPLACEMENT {
+            length: size_of_u32::<WINDOWPLACEMENT>(),
+            showCmd: SW_SHOWMAXIMIZED.0.cast_unsigned(),
+            rcNormalPosition: RECT {
+                left: 100,
+                top: 100,
+                right: 500,
+                bottom: 400,
+            },
+            ..Default::default()
+        };
+        let window = Window::create("test", Some(&placement)).unwrap();
+        let mut runner = Runner::new(window);
+        runner.open(&photo);
+        let decoding = runner.pending.clone();
+        assert_eq!(decoding.len(), 1);
+
+        // It arrives while there is no renderer and nothing handles messages.
+        let started = Instant::now();
+        let decoded = |r: &WorkerResult| matches!(r, WorkerResult::Decoded { .. });
+        while !runner.results.lock().unwrap().iter().any(decoded) {
+            assert!(started.elapsed() < Duration::from_secs(20), "no result");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(runner.viewer.frame().image.is_none());
+        runner.start_graphics().unwrap();
+        let shown = runner.viewer.frame().image.map(|image| image.id);
+        assert_eq!(shown, Some(decoding[0]));
+
+        let hidden = runner.window.image_area();
+        show(runner.window.hwnd(), Some(&placement));
+        assert_eq!(runner.window.image_area(), hidden);
+        runner.resized();
+        assert_eq!(runner.pending, []);
+        // The window still knows the size to restore to.
+        assert_eq!(
+            runner.window.restore_placement().rcNormalPosition,
+            placement.rcNormalPosition
+        );
+    }
 
     #[test]
     fn stale_decode_is_not_uploaded() {

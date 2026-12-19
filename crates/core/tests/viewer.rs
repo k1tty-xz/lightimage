@@ -5,7 +5,7 @@ use lightimage_core::chrome::{ControlId, Layout};
 use lightimage_core::effect::{DecodeRequest, Effect, RequestId};
 use lightimage_core::event::{Command, DecodeError, DecodedInfo, Event, FileInfo};
 use lightimage_core::frame::{Frame, InfoCard};
-use lightimage_core::geometry::{PixelSize, Point, Rect, Rotation, Size, WHEEL_STEP};
+use lightimage_core::geometry::{PixelSize, Point, Rect, Rotation, Size, WHEEL_STEP, fit_within};
 use lightimage_core::viewer::Viewer;
 
 fn by_name(a: &str, b: &str) -> Ordering {
@@ -231,6 +231,37 @@ fn resize_bigger_requests_redecode() {
     let mut v = opened(1000.0, 600.0);
     v.handle(decoded(1, (4000, 2400), (1000, 600)));
     assert_eq!(decodes(&v.handle(resized(500.0, 300.0))), NO_DECODES);
+}
+
+/// Fullscreen adds only the title bar and the taskbar to a maximized window.
+#[test]
+fn fullscreen_from_maximized_redecodes() {
+    for (full, at_first) in [
+        ((4032, 3024), (1333, 1000)),
+        ((3024, 4032), (750, 1000)),
+        // So narrow that its width alone hardly changes.
+        ((100, 10000), (10, 1000)),
+    ] {
+        let mut v = opened(1920.0, 1000.0);
+        v.handle(decoded(1, full, at_first));
+        let effects = v.handle(resized(1920.0, 1080.0));
+        assert_eq!(decodes(&effects)[0].max, Some(size(1920, 1080)));
+    }
+}
+
+/// Or the viewer would decode the same file over and over.
+#[test]
+fn a_decode_that_fits_the_window_is_not_repeated() {
+    for full in [(4032, 3024), (3024, 4032), (4031, 7), (7, 4031), (3, 2)] {
+        for (w, h) in [(1920.0, 1080.0), (1013.4, 611.7), (333.0, 2000.5)] {
+            let mut v = Viewer::new(by_name);
+            v.handle(resized(w, h));
+            let effects = v.handle(Event::Open(file("a.jpg")));
+            let fitted = fit_within(size(full.0, full.1), decodes(&effects)[0].max.unwrap());
+            let effects = v.handle(decoded(1, full, (fitted.w, fitted.h)));
+            assert_eq!(decodes(&effects), NO_DECODES, "{full:?} in {w} x {h}");
+        }
+    }
 }
 
 #[test]
@@ -773,7 +804,7 @@ fn nav_hidden_at_ends() {
 #[test]
 fn notice_lasts_2500ms() {
     let mut v = browsing(&["a.jpg", "b.jpg"]);
-    let effects = cmd(&mut v, Command::CopyPath);
+    let effects = v.handle(Event::PathCopied(true));
     // The clock starts at the next tick, which is due at once.
     assert!(effects.contains(&Effect::ScheduleTick { at_ms: 0 }));
     assert_eq!(v.handle(Event::Tick { now_ms: 7000 }), tick(9500));
@@ -797,9 +828,20 @@ fn copy_notices() {
         result: Err("out of memory".to_owned()),
     });
     assert_eq!(v.frame().notice.as_deref(), Some("Couldn't copy the image"));
-    let effects = cmd(&mut v, Command::CopyPath);
-    assert_eq!(effects[0], Effect::CopyPath(file("a.jpg")));
+}
+
+#[test]
+fn copy_path_notice_says_what_came_of_it() {
+    let mut v = browsing(&["a.jpg"]);
+    assert_eq!(
+        cmd(&mut v, Command::CopyPath),
+        [Effect::CopyPath(file("a.jpg"))]
+    );
+    assert_eq!(v.frame().notice, None);
+    v.handle(Event::PathCopied(true));
     assert_eq!(v.frame().notice.as_deref(), Some("Path copied"));
+    v.handle(Event::PathCopied(false));
+    assert_eq!(v.frame().notice.as_deref(), Some("Couldn't copy the path"));
 }
 
 #[test]
@@ -1310,14 +1352,63 @@ fn step_adopts_inflight_preload() {
     let mut v = browsing(&["a.jpg", "b.jpg", "c.jpg"]);
     let effects = cmd(&mut v, Command::Next);
     assert_eq!(decodes(&effects), NO_DECODES);
-    assert!(effects.contains(&Effect::Discard(1)));
     assert!(!effects.contains(&Effect::Discard(2)));
-    assert!(v.frame().image.is_none());
+    assert_eq!(v.frame().image.unwrap().id, 1);
     // The preload's result is the current image's.
     let effects = v.handle(decoded(2, (4000, 3000), (800, 600)));
+    assert!(effects.contains(&Effect::Discard(1)));
     assert_eq!(v.frame().image.unwrap().id, 2);
     assert!(effects.contains(&Effect::Redraw));
     assert_eq!(preload(&effects).unwrap().path, file("c.jpg"));
+}
+
+#[test]
+fn the_old_picture_stays_as_it_was_until_the_next_arrives() {
+    let mut v = browsing(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+    cmd(&mut v, Command::RotateRight);
+    cmd(&mut v, Command::ZoomOut);
+    let before = v.frame().image.unwrap();
+    // Two steps, faster than anything decodes.
+    for _ in 0..2 {
+        let effects = cmd(&mut v, Command::Next);
+        assert!(!effects.contains(&Effect::Discard(1)));
+        let image = v.frame().image.unwrap();
+        assert_eq!(
+            (image.id, image.dest, image.rotation),
+            (1, before.dest, Rotation::R90)
+        );
+    }
+    assert_eq!(v.frame().title, "c.jpg");
+    // It is only looked at: keys act on the new file, which isn't here yet.
+    assert_eq!(cmd(&mut v, Command::ZoomIn), []);
+    assert_eq!(cmd(&mut v, Command::RotateRight), []);
+    let effects = v.handle(decoded(3, (4000, 3000), (800, 600)));
+    assert!(effects.contains(&Effect::Discard(1)));
+    let image = v.frame().image.unwrap();
+    assert_eq!((image.id, image.rotation), (3, Rotation::R0));
+}
+
+#[test]
+fn the_old_picture_goes_when_the_next_fails_or_there_is_none() {
+    let mut v = browsing(&["a.jpg", "b.jpg"]);
+    cmd(&mut v, Command::Next);
+    let effects = v.handle(Event::Decoded {
+        id: 2,
+        result: Err(DecodeError::NotFound),
+    });
+    assert!(effects.contains(&Effect::Discard(1)));
+    assert!(v.frame().image.is_none());
+    assert!(v.frame().message.is_some());
+
+    let mut v = browsing(&["a.jpg", "b.jpg"]);
+    cmd(&mut v, Command::Next);
+    v.handle(Event::OpenFolder(PathBuf::from("/e")));
+    let effects = v.handle(Event::FolderScanned {
+        folder: PathBuf::from("/e"),
+        files: Vec::new(),
+    });
+    assert!(effects.contains(&Effect::Discard(1)));
+    assert!(v.frame().image.is_none());
 }
 
 #[test]
@@ -1331,11 +1422,12 @@ fn reverse_direction_discards_preload() {
     // Going back: the preloaded d.jpg goes and b.jpg is decoded.
     let effects = cmd(&mut v, Command::Previous);
     assert!(effects.contains(&Effect::Discard(4)));
-    assert!(effects.contains(&Effect::Discard(3)));
+    assert!(!effects.contains(&Effect::Discard(3)));
     let current = current_decodes(&effects);
     assert_eq!((current.len(), &current[0].path), (1, &file("b.jpg")));
     // The direction of travel is now backwards.
     let effects = v.handle(decoded(current[0].id, (4000, 3000), (800, 600)));
+    assert!(effects.contains(&Effect::Discard(3)));
     assert_eq!(preload(&effects).unwrap().path, file("a.jpg"));
 }
 
@@ -1583,11 +1675,15 @@ fn stale_frame_is_dropped() {
 
 #[test]
 fn stepping_stops_playback() {
-    let mut v = browsing(&["a.jpg", "b.jpg"]);
-    let id = v.frame().image.unwrap().id;
+    let mut v = opened(800.0, 600.0);
+    v.handle(scanned(&["a.gif", "a.jpg", "b.jpg"]));
+    v.handle(animated(1, (100, 50), (100, 50)));
+    // It stays on screen without moving, then goes.
     let effects = cmd(&mut v, Command::Next);
-    assert!(effects.contains(&Effect::Discard(id)));
-    assert_eq!(v.handle(frame_shown(id, true)), []);
+    assert!(effects.contains(&Effect::SetPlaying(false)));
+    assert_eq!(v.handle(frame_shown(1, true)), []);
+    let effects = v.handle(decoded(2, (4000, 3000), (800, 600)));
+    assert!(effects.contains(&Effect::Discard(1)));
 }
 
 #[test]
@@ -1655,7 +1751,12 @@ fn preloaded_animation_arriving_while_minimized_starts_paused() {
     v.handle(Event::Minimized(true));
     assert_eq!(
         v.handle(animated(2, (100, 50), (100, 50))),
-        [Effect::Play(2), Effect::SetPlaying(false), Effect::Redraw]
+        [
+            Effect::Discard(1),
+            Effect::Play(2),
+            Effect::SetPlaying(false),
+            Effect::Redraw
+        ]
     );
 }
 

@@ -14,6 +14,8 @@ pub(crate) struct TitleBar {
     pub dpi: u32,
     /// The title bar height in physical pixels; zero in fullscreen, which has none.
     pub height: u32,
+    /// How much of that is above the screen, in a maximized window.
+    pub hidden: u32,
     /// Whether the window is the active (foreground) window.
     pub active: bool,
 }
@@ -61,34 +63,38 @@ impl From<Color> for D2D1_COLOR_F {
     }
 }
 
-/// Title and glyph text.
-pub(crate) const TEXT: Color = Color::rgb(0xEE_F0F4);
-/// The position readout, the empty-state message, and text of an inactive window.
-pub(crate) const MUTED: Color = Color::rgb(0x9A_A0AD);
-/// Behind a hovered button: `WinUI`'s `SubtleFillColorSecondary`.
+// The colors are those of `WinUI`'s dark theme (`Common_themeresources_any.xaml`).
+
+/// Title and glyph text: `TextFillColorPrimary`.
+pub(crate) const TEXT: Color = Color::rgb(0xFF_FFFF);
+/// The readouts, the empty-state message, the info card's labels and a pressed button's
+/// glyph: `TextFillColorSecondary`.
+pub(crate) const SECONDARY: Color = Color::rgba(0xFF_FFFF, 197.0 / 255.0);
+/// The title of an inactive window: `TextFillColorTertiary`.
+pub(crate) const TERTIARY: Color = Color::rgba(0xFF_FFFF, 135.0 / 255.0);
+/// Behind a hovered button: `SubtleFillColorSecondary`.
 pub(crate) const HOVER: Color = Color::rgba(0xFF_FFFF, 15.0 / 255.0);
-/// Behind a pressed button: `WinUI`'s `SubtleFillColorTertiary`.
+/// Behind a pressed button: `SubtleFillColorTertiary`.
 pub(crate) const PRESSED: Color = Color::rgba(0xFF_FFFF, 10.0 / 255.0);
-/// A pressed button's glyph: `WinUI`'s `TextFillColorSecondary`.
-pub(crate) const PRESSED_TEXT: Color = Color::rgba(0xFF_FFFF, 197.0 / 255.0);
-/// The fill of the toolbar, previous / next, info card and notice.
-pub(crate) const PANE: Color = Color::rgba(0x1C_1D21, 0.94);
-/// The panes' hairline border and the toolbar separators.
-pub(crate) const LINE: Color = Color::rgba(0xFF_FFFF, 0.09);
+/// The fill of the toolbar, previous / next, info card and notice: what
+/// `AcrylicInAppFillColorDefault` is without its blur.
+pub(crate) const PANE: Color = Color::rgb(0x2C_2C2C);
+/// The panes' hairline border and the toolbar separators: `DividerStrokeColorDefault`.
+pub(crate) const LINE: Color = Color::rgba(0xFF_FFFF, 21.0 / 255.0);
 /// The checkerboard's two squares.
 pub(crate) const CHECKER: [Color; 2] = [Color::rgb(0x2A_2D33), Color::rgb(0x33_363D)];
 /// The checkerboard square size in DIPs.
 pub(crate) const CHECKER_DIP: f32 = 8.0;
 /// Space between the notice text and the ends of its pill, in DIPs.
 pub(crate) const NOTICE_PADDING_DIP: f32 = 16.0;
-/// The panes' corner radius in DIPs.
+/// The panes' corner radius in DIPs: `WinUI`'s `OverlayCornerRadius`.
 pub(crate) const RADIUS_DIP: f32 = 8.0;
-/// A toolbar button's corner radius in DIPs: `WinUI`'s `ControlCornerRadius`.
+/// A button's corner radius in DIPs: `WinUI`'s `ControlCornerRadius`.
 pub(crate) const CONTROL_RADIUS_DIP: f32 = 4.0;
 /// Width of each of the three system caption buttons in DIPs, as in Windows 11.
 const CAPTION_BUTTON_DIP: u32 = 46;
 
-/// The box the title is centered in, in physical pixels: the whole title bar minus
+/// The box the title is centered in, in physical pixels: the visible title bar minus
 /// the width of the system caption buttons on each side, so the title stays centered
 /// on the window.
 #[must_use]
@@ -96,9 +102,9 @@ pub(crate) fn title_rect(client_w: u32, title_bar: &TitleBar) -> Rect {
     let inset = 3.0 * scale(CAPTION_BUTTON_DIP, title_bar.dpi) as f32;
     Rect {
         x: inset,
-        y: 0.0,
+        y: title_bar.hidden as f32,
         w: (client_w as f32 - 2.0 * inset).max(0.0),
-        h: title_bar.height as f32,
+        h: title_bar.height.saturating_sub(title_bar.hidden) as f32,
     }
 }
 
@@ -136,10 +142,10 @@ pub(crate) fn notice_rect(band: Rect, text_w: f32, padding: f32) -> Rect {
     }
 }
 
-/// The title color: muted when the window is inactive.
+/// The title color: dimmed when the window is inactive.
 #[must_use]
 pub(crate) fn text_color(title_bar: &TitleBar) -> Color {
-    if title_bar.active { TEXT } else { MUTED }
+    if title_bar.active { TEXT } else { TERTIARY }
 }
 
 #[cfg(test)]
@@ -184,6 +190,7 @@ mod tests {
         TitleBar {
             dpi,
             height: scale(32, dpi),
+            hidden: 0,
             active: true,
         }
     }
@@ -204,11 +211,22 @@ mod tests {
     }
 
     #[test]
-    fn inactive_title_is_muted() {
+    fn maximized_title_is_centered_in_what_is_on_the_screen() {
+        let c = TitleBar {
+            height: 49,
+            hidden: 9,
+            ..title_bar(120)
+        };
+        let r = title_rect(2560, &c);
+        assert_eq!((r.y, r.h), (9.0, 40.0));
+    }
+
+    #[test]
+    fn inactive_title_is_dimmed() {
         let mut c = title_bar(96);
         assert_eq!(text_color(&c), TEXT);
         c.active = false;
-        assert_eq!(text_color(&c), MUTED);
+        assert_eq!(text_color(&c), TERTIARY);
     }
 
     #[test]

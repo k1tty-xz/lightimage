@@ -20,8 +20,8 @@ use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::chrome::{
-    CHECKER, CONTROL_RADIUS_DIP, Color, HOVER, LINE, MUTED, NOTICE_PADDING_DIP, PANE, PRESSED,
-    PRESSED_TEXT, RADIUS_DIP, TEXT, control_glyph, notice_rect,
+    CHECKER, CONTROL_RADIUS_DIP, Color, HOVER, LINE, NOTICE_PADDING_DIP, PANE, PRESSED, RADIUS_DIP,
+    SECONDARY, TEXT, control_glyph, notice_rect,
 };
 use super::text::Text;
 use super::{bitmap_properties, utf16};
@@ -150,12 +150,7 @@ impl PaneBuilder<'_> {
         let l = self.layout;
         let mut toolbar = self.pane(l.toolbar);
         for &(id, rect) in &l.buttons {
-            if controls.hovered == Some(id) {
-                toolbar
-                    .fills
-                    .push((self.round(rect, CONTROL_RADIUS_DIP), self.fill(id)));
-            }
-            toolbar.labels.push(self.glyph_label(id, rect, controls)?);
+            self.button(&mut toolbar, id, rect, controls)?;
         }
         for &rect in &l.separators {
             toolbar.fills.push((self.round(rect, 0.0), LINE));
@@ -164,7 +159,7 @@ impl PaneBuilder<'_> {
             &controls.zoom_label,
             &self.text.caption,
             l.readout,
-            MUTED,
+            SECONDARY,
         )?);
         Ok(toolbar)
     }
@@ -173,11 +168,7 @@ impl PaneBuilder<'_> {
     fn nav(&self, controls: &Controls, panes: &mut Vec<Pane>) -> Result<()> {
         for (id, rect) in self.layout.nav() {
             let mut nav = self.pane(rect);
-            if controls.hovered == Some(id) {
-                // The whole button lights up, so the fill is the pane's own shape.
-                nav.fills.push((nav.shape, self.fill(id)));
-            }
-            nav.labels.push(self.glyph_label(id, rect, controls)?);
+            self.button(&mut nav, id, self.layout.nav_button(rect), controls)?;
             panes.push(nav);
         }
         Ok(())
@@ -192,7 +183,7 @@ impl PaneBuilder<'_> {
         {
             if !label.is_empty() {
                 pane.labels
-                    .push(self.label(label, &self.text.card, *label_box, MUTED)?);
+                    .push(self.label(label, &self.text.card, *label_box, SECONDARY)?);
             }
             let value = self.label(value, &self.text.card, *value_box, TEXT)?;
             if i == 0 {
@@ -236,15 +227,6 @@ impl PaneBuilder<'_> {
             ..label
         });
         Ok(pane)
-    }
-
-    /// The fill behind the hovered control `id`.
-    fn fill(&self, id: ControlId) -> Color {
-        if self.pressed == Some(id) {
-            PRESSED
-        } else {
-            HOVER
-        }
     }
 
     /// An empty pane on `rect` (image-area pixels).
@@ -295,18 +277,33 @@ impl PaneBuilder<'_> {
         })
     }
 
-    /// The glyph of control `id` in `rect` (image-area pixels), dimmed while it is
-    /// pressed with the pointer still on it. Rotate left is the rotate right glyph mirrored:
-    /// the Segoe Fluent Icons page lists no left twin of `Rotate`.
-    fn glyph_label(&self, id: ControlId, rect: Rect, controls: &Controls) -> Result<Label> {
+    /// Puts the button of control `id` on `pane`, in `rect` (image-area pixels): its glyph,
+    /// and a fill under the pointer. Both dim while it is pressed with the pointer still on
+    /// it. Rotate left is the rotate right glyph mirrored: the Segoe Fluent Icons page lists
+    /// no left twin of `Rotate`.
+    fn button(
+        &self,
+        pane: &mut Pane,
+        id: ControlId,
+        rect: Rect,
+        controls: &Controls,
+    ) -> Result<()> {
+        let mut color = TEXT;
+        if controls.hovered == Some(id) {
+            let mut fill = HOVER;
+            if self.pressed == Some(id) {
+                (fill, color) = (PRESSED, SECONDARY);
+            }
+            pane.fills
+                .push((self.round(rect, CONTROL_RADIUS_DIP), fill));
+        }
         let glyph = control_glyph(id, controls.fullscreen).to_string();
-        let held = self.pressed == Some(id) && controls.hovered == Some(id);
-        let color = if held { PRESSED_TEXT } else { TEXT };
         let label = self.label(&glyph, &self.text.icon, rect, color)?;
-        Ok(Label {
+        pane.labels.push(Label {
             mirror: id == ControlId::RotateLeft,
             ..label
-        })
+        });
+        Ok(())
     }
 }
 

@@ -20,7 +20,7 @@ use lightimage_core::geometry::PixelSize;
 use lightimage_formats::pixels::CpuImage;
 use lightimage_formats::{Decoded, info};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::shell::{ClipboardImage, DIB_HEADER_LEN, dib_from};
@@ -183,8 +183,12 @@ pub(crate) fn spawn_info(hwnd: HWND, results: Results, path: PathBuf) {
     thread::spawn(move || {
         // SAFETY: initializes COM for this new thread, once, before any COM call; if it
         // fails, WIC finds nothing and the card shows what the file system knows.
-        _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let info = read_info(&path);
+        if com.is_ok() {
+            // SAFETY: closes what the call above opened; `read_info` keeps no COM object.
+            unsafe { CoUninitialize() };
+        }
         queue_result(&results, hwnd, WorkerResult::InfoRead { path, info });
     });
 }

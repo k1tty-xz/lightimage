@@ -204,6 +204,8 @@ pub enum Event {
         /// What came of it, with the reason on failure.
         result: Result<(), String>,
     },
+    /// A `CopyPath` finished: whether the path is on the clipboard.
+    PathCopied(bool),
     /// The window entered (`true`) or left fullscreen.
     FullscreenChanged(bool),
     /// The window was minimized (`true`), or shown again; repeats are ignored.

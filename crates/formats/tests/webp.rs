@@ -221,6 +221,24 @@ fn huge_header_is_an_error_not_an_abort() {
     ));
 }
 
+/// libwebp believes the header of a file that ends right after it.
+#[test]
+fn still_with_an_impossible_size_is_refused_before_decoding() {
+    let mut header = vec![0; 4];
+    header.extend(le24(16384)); // Width and height, minus one.
+    header.extend(le24(999));
+    let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
+    bytes.extend(chunk(*b"VP8X", &header));
+    let riff = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+    assert_eq!(
+        decode(&bytes, None, MAX_TEXTURE).err(),
+        Some(DecodeError::Corrupt {
+            detail: "image too large".into()
+        })
+    );
+}
+
 /// 64 × 64 of varied colors.
 fn varied() -> Vec<u8> {
     let rgba: Vec<u8> = (0..64 * 64u32)

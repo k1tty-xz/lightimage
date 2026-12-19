@@ -28,6 +28,13 @@ fn installer_lists_exactly_the_known_extensions() {
     assert_eq!(installer_extensions(), known);
 }
 
+/// The program's window needs Windows 11 22H2, build 22621.
+#[test]
+fn installer_refuses_older_windows() {
+    let setup = SCRIPT.lines().take_while(|l| *l != "[Files]");
+    assert!(setup.into_iter().any(|l| l == "MinVersion=10.0.22621"));
+}
+
 #[test]
 fn installer_registers_every_extension() {
     let body: Vec<&str> = SCRIPT

@@ -56,23 +56,21 @@ impl ControlId {
     }
 }
 
-/// Toolbar button size.
-const BUTTON: f32 = 34.0;
-/// Space between the toolbar's edge and its buttons.
-const TOOLBAR_PADDING: f32 = 4.0;
-/// Space between toolbar items.
-const TOOLBAR_GAP: f32 = 2.0;
+/// Button size: `WinUI`'s command bar button of 40 without its margins of 2.
+const BUTTON: f32 = 36.0;
+/// Space between a pane's edge and its buttons.
+const PADDING: f32 = 4.0;
+/// Space between toolbar items: two of those margins.
+const TOOLBAR_GAP: f32 = 4.0;
 /// Space between the toolbar and the bottom of the image area.
 const TOOLBAR_BOTTOM: f32 = 20.0;
 /// Width of the zoom readout.
 const READOUT: f32 = 56.0;
-/// Extra space on each side of a separator.
-const SEPARATOR_MARGIN: f32 = 4.0;
-/// Separator line height.
-const SEPARATOR_HEIGHT: f32 = 20.0;
-/// Previous / next button size.
-const NAV: f32 = 42.0;
-/// Space between a previous / next button and the side of the image area.
+/// Separator line height: 40 without `WinUI`'s margins of 8.
+const SEPARATOR_HEIGHT: f32 = 24.0;
+/// Previous / next pane size: one button.
+const NAV: f32 = BUTTON + 2.0 * PADDING;
+/// Space between a previous / next pane and the side of the image area.
 const NAV_EDGE: f32 = 16.0;
 /// Info card width.
 const CARD_WIDTH: f32 = 320.0;
@@ -123,7 +121,7 @@ impl Item {
         match self {
             Self::Button(_) => BUTTON,
             Self::Readout => READOUT,
-            Self::Separator => 1.0 + 2.0 * SEPARATOR_MARGIN,
+            Self::Separator => 1.0,
         }
     }
 }
@@ -139,9 +137,9 @@ pub struct Layout {
     pub readout: Rect,
     /// The 1-pixel separator lines in the toolbar.
     pub separators: [Rect; 2],
-    /// The previous button's square; none at the folder's first image.
+    /// The previous button's pane; none at the folder's first image.
     pub previous: Option<Rect>,
-    /// The next button's square; none at the folder's last image.
+    /// The next button's pane; none at the folder's last image.
     pub next: Option<Rect>,
     /// The band a notice is centered in, just above the toolbar.
     notice: Rect,
@@ -168,10 +166,7 @@ impl Layout {
         let s = dpi_scale;
         let inner: f32 =
             TOOLBAR.iter().map(Item::width).sum::<f32>() + TOOLBAR_GAP * (TOOLBAR.len() - 1) as f32;
-        let (toolbar_w, toolbar_h) = (
-            (inner + 2.0 * TOOLBAR_PADDING) * s,
-            (BUTTON + 2.0 * TOOLBAR_PADDING) * s,
-        );
+        let (toolbar_w, toolbar_h) = ((inner + 2.0 * PADDING) * s, (BUTTON + 2.0 * PADDING) * s);
         let toolbar = Rect {
             x: (viewport.w - toolbar_w) / 2.0,
             y: viewport.h - TOOLBAR_BOTTOM * s - toolbar_h,
@@ -188,8 +183,8 @@ impl Layout {
         let mut separators = [nowhere; 2];
         let (mut button_count, mut separator_count) = (0, 0);
         let mut readout = toolbar;
-        let top = toolbar.y + TOOLBAR_PADDING * s;
-        let mut x = toolbar.x + TOOLBAR_PADDING * s;
+        let top = toolbar.y + PADDING * s;
+        let mut x = toolbar.x + PADDING * s;
         for item in &TOOLBAR {
             let w = item.width() * s;
             let rect = Rect {
@@ -206,10 +201,9 @@ impl Layout {
                 Item::Readout => readout = rect,
                 Item::Separator => {
                     separators[separator_count] = Rect {
-                        x: x + SEPARATOR_MARGIN * s,
                         y: top + (BUTTON - SEPARATOR_HEIGHT) / 2.0 * s,
-                        w: s,
                         h: SEPARATOR_HEIGHT * s,
+                        ..rect
                     };
                     separator_count += 1;
                 }
@@ -253,7 +247,7 @@ impl Layout {
         }
     }
 
-    /// The previous and next buttons that show.
+    /// The panes of the previous and next buttons that show.
     pub fn nav(&self) -> impl Iterator<Item = (ControlId, Rect)> {
         [
             self.previous.map(|r| (ControlId::Previous, r)),
@@ -261,6 +255,18 @@ impl Layout {
         ]
         .into_iter()
         .flatten()
+    }
+
+    /// The button inside a previous / next `pane`, the size of a toolbar button.
+    #[must_use]
+    pub fn nav_button(&self, pane: Rect) -> Rect {
+        let inset = PADDING * self.scale;
+        Rect {
+            x: pane.x + inset,
+            y: pane.y + inset,
+            w: pane.w - 2.0 * inset,
+            h: pane.h - 2.0 * inset,
+        }
     }
 
     /// The control at `p`, if any.

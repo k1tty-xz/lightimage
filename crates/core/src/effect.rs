@@ -41,7 +41,7 @@ pub enum Effect {
     ShowOpenDialog,
     /// Copy the image in this file to the clipboard; answered with `Event::Copied`.
     CopyImage(PathBuf),
-    /// Copy this path to the clipboard.
+    /// Copy this path to the clipboard; answered with `Event::PathCopied`.
     CopyPath(PathBuf),
     /// Open File Explorer with this file selected.
     ShowInExplorer(PathBuf),

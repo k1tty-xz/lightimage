@@ -11,6 +11,8 @@ AppVerName=lightimage
 AppVersion={#AppVersion}
 AppPublisher=lightimage
 DefaultDirName={localappdata}\Programs\lightimage
+; Windows 11 22H2: on older versions the program can't make its window.
+MinVersion=10.0.22621
 PrivilegesRequired=lowest
 ChangesAssociations=yes
 ; No folder, Start menu or task pages: Setup opens on "Ready to Install".

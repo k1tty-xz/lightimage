@@ -32,7 +32,7 @@ impl BitmapStore {
     /// # Errors
     ///
     /// Returns the Direct2D error if the bitmap can't be created (for example, out of
-    /// video memory, or larger than [`Self::max_texture_size`]).
+    /// video memory, or larger than the graphics card allows).
     ///
     /// # Panics
     ///
@@ -83,13 +83,6 @@ impl BitmapStore {
     /// Frees the bitmap of request `id`, if there is one.
     pub(crate) fn remove(&mut self, id: RequestId) {
         self.bitmaps.remove(&id);
-    }
-
-    /// The largest width or height a bitmap can have on this device.
-    #[must_use]
-    pub(crate) fn max_texture_size(&self) -> u32 {
-        // SAFETY: a plain query on our device context.
-        unsafe { self.dc.GetMaximumBitmapSize() }
     }
 
     pub(crate) fn get(&self, id: RequestId) -> Option<&ID2D1Bitmap1> {

@@ -10,7 +10,7 @@ fn at(x: f32, y: f32) -> Point {
 
 #[test]
 fn layout_hit_tests() {
-    // 96 DPI: the bar is 410 × 42, centered, 20 above the bottom.
+    // 96 DPI: the bar is 434 × 44, centered, 20 above the bottom.
     let l = Layout::new(
         Size {
             w: 1000.0,
@@ -21,10 +21,10 @@ fn layout_hit_tests() {
     assert_eq!(
         l.toolbar,
         Rect {
-            x: 295.0,
-            y: 538.0,
-            w: 410.0,
-            h: 42.0
+            x: 283.0,
+            y: 536.0,
+            w: 434.0,
+            h: 44.0
         }
     );
     let ids: Vec<ControlId> = l.buttons.iter().map(|(id, _)| *id).collect();
@@ -45,32 +45,32 @@ fn layout_hit_tests() {
     assert_eq!(
         l.readout,
         Rect {
-            x: 335.0,
-            y: 542.0,
+            x: 327.0,
+            y: 540.0,
             w: 56.0,
-            h: 34.0
+            h: 36.0
         }
     );
-    assert_eq!(l.hit(at(315.5, 559.0)), Some(ControlId::ZoomOut));
-    assert_eq!(l.hit(at(363.5, 559.0)), None, "the readout isn't clickable");
-    assert_eq!(l.hit(at(409.5, 559.0)), Some(ControlId::ZoomIn));
-    assert_eq!(l.hit(at(575.5, 559.0)), Some(ControlId::Info));
-    assert_eq!(l.hit(at(684.0, 559.0)), Some(ControlId::Fullscreen));
-    assert_eq!(l.hit(at(700.9, 575.9)), Some(ControlId::Fullscreen));
-    assert_eq!(l.hit(at(701.0, 559.0)), None);
-    assert_eq!(l.hit(at(297.0, 559.0)), None, "the bar's padding");
+    assert_eq!(l.hit(at(305.0, 558.0)), Some(ControlId::ZoomOut));
+    assert_eq!(l.hit(at(355.0, 558.0)), None, "the readout isn't clickable");
+    assert_eq!(l.hit(at(405.0, 558.0)), Some(ControlId::ZoomIn));
+    assert_eq!(l.hit(at(575.0, 558.0)), Some(ControlId::Info));
+    assert_eq!(l.hit(at(695.0, 558.0)), Some(ControlId::Fullscreen));
+    assert_eq!(l.hit(at(712.9, 575.9)), Some(ControlId::Fullscreen));
+    assert_eq!(l.hit(at(713.0, 558.0)), None);
+    assert_eq!(l.hit(at(285.0, 558.0)), None, "the bar's padding");
     assert_eq!(l.hit(at(500.0, 300.0)), None);
-    // Nav: 42 squares, 16 from the sides, centered vertically.
+    // Nav: 44 squares, 16 from the sides, centered vertically.
     assert_eq!(
         l.previous,
         Some(Rect {
             x: 16.0,
-            y: 279.0,
-            w: 42.0,
-            h: 42.0
+            y: 278.0,
+            w: 44.0,
+            h: 44.0
         })
     );
-    assert_eq!(l.next.unwrap().x, 942.0);
+    assert_eq!(l.next.unwrap().x, 940.0);
     assert_eq!(l.hit(at(37.0, 300.0)), Some(ControlId::Previous));
     assert_eq!(l.hit(at(963.0, 300.0)), Some(ControlId::Next));
 
@@ -85,27 +85,47 @@ fn layout_hit_tests() {
     assert_eq!(
         l.toolbar,
         Rect {
-            x: 442.5,
-            y: 807.0,
-            w: 615.0,
-            h: 63.0
+            x: 424.5,
+            y: 804.0,
+            w: 651.0,
+            h: 66.0
         }
     );
     let fullscreen = l.buttons.last().unwrap().1;
     assert_eq!(
         fullscreen,
         Rect {
-            x: 1000.5,
-            y: 813.0,
-            w: 51.0,
-            h: 51.0
+            x: 1015.5,
+            y: 810.0,
+            w: 54.0,
+            h: 54.0
         }
     );
-    assert_eq!(l.hit(at(1026.0, 838.0)), Some(ControlId::Fullscreen));
-    assert_eq!(l.hit(at(1052.0, 838.0)), None);
+    assert_eq!(l.hit(at(1042.0, 837.0)), Some(ControlId::Fullscreen));
+    assert_eq!(l.hit(at(1070.0, 837.0)), None);
     assert_eq!(l.hit(at(56.0, 450.0)), Some(ControlId::Previous));
     assert_eq!(l.hit(at(1444.0, 450.0)), Some(ControlId::Next));
-    assert_eq!(l.hit(at(88.0, 450.0)), None);
+    assert_eq!(l.hit(at(90.0, 450.0)), None);
+}
+
+#[test]
+fn nav_buttons_look_like_the_toolbars() {
+    for scale in [1.0, 1.5] {
+        let l = Layout::new(
+            Size {
+                w: 1000.0,
+                h: 600.0,
+            },
+            scale,
+        );
+        let (_, toolbar_button) = l.buttons[0];
+        for (_, pane) in l.nav() {
+            let button = l.nav_button(pane);
+            assert_eq!((button.w, button.h), (toolbar_button.w, toolbar_button.h));
+            assert_eq!(button.center(), pane.center());
+            assert_eq!(button.y - pane.y, toolbar_button.y - l.toolbar.y);
+        }
+    }
 }
 
 #[test]
@@ -121,16 +141,16 @@ fn separators_and_notice() {
         l.separators,
         [
             Rect {
-                x: 469.0,
-                y: 549.0,
+                x: 467.0,
+                y: 546.0,
                 w: 1.0,
-                h: 20.0
+                h: 24.0
             },
             Rect {
                 x: 552.0,
-                y: 549.0,
+                y: 546.0,
                 w: 1.0,
-                h: 20.0
+                h: 24.0
             },
         ]
     );
@@ -138,7 +158,7 @@ fn separators_and_notice() {
         l.notice_band(true),
         Rect {
             x: 260.0,
-            y: 490.0,
+            y: 488.0,
             w: 480.0,
             h: 36.0
         }
@@ -303,7 +323,7 @@ fn toolbar_has_rotate_buttons() {
     // Fit, a separator, then the two rotate buttons side by side.
     let sep = l.separators[0];
     assert!(fit.x + fit.w < sep.x && sep.x < left.x);
-    assert_eq!(left.x + left.w + 2.0, right.x);
+    assert_eq!(left.x + left.w + 4.0, right.x);
     assert!(right.x + right.w < l.separators[1].x);
     assert_eq!(l.hit(left.center()), Some(ControlId::RotateLeft));
     assert_eq!(l.hit(right.center()), Some(ControlId::RotateRight));

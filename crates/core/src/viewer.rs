@@ -12,8 +12,6 @@ use crate::geometry::{PixelSize, Point, Rotation, Size, View, WHEEL_STEP, fit_sc
 const EMPTY_MESSAGE: &str = "Drop an image here or press Ctrl+O";
 const NO_IMAGES_MESSAGE: &str = "No images in this folder";
 const NO_FILE_TITLE: &str = "lightimage";
-/// How much bigger than the decode the image may be shown before decoding again.
-const REDECODE_SLACK: f32 = 1.1;
 /// How long the controls stay after the last pointer move.
 const HIDE_AFTER_MS: u64 = 1500;
 /// How long a notice shows.
@@ -69,6 +67,8 @@ pub struct Viewer {
     /// The full-detail image, drawn over `shown` while it is here. `shown` stays, so
     /// releasing this one leaves an image to draw at once.
     full: Option<(RequestId, DecodedInfo)>,
+    /// The file before's image and its view, drawn until the current file's arrives.
+    previous: Option<(RequestId, DecodedInfo, View)>,
     /// Whether the window is minimized.
     minimized: bool,
     /// Whether memory was released in this minimized period. Full resolution and the
@@ -133,6 +133,7 @@ impl Viewer {
             full_requested: false,
             shown: None,
             full: None,
+            previous: None,
             minimized: false,
             released: false,
             error: None,
@@ -239,6 +240,8 @@ impl Viewer {
                 Ok(()) => "Image copied".to_owned(),
                 Err(_) => "Couldn't copy the image".to_owned(),
             }),
+            Event::PathCopied(true) => self.notify("Path copied".to_owned()),
+            Event::PathCopied(false) => self.notify("Couldn't copy the path".to_owned()),
             Event::FullscreenChanged(on) => {
                 self.fullscreen = on;
                 vec![Effect::Redraw]
@@ -339,23 +342,24 @@ impl Viewer {
             (_, None) => Some(EMPTY_MESSAGE.to_owned()),
             (None, Some(_)) => None,
         };
+        let current = self.full.as_ref().or(self.shown.as_ref());
+        let image = current.map(|(id, info)| (id, info, &self.view)).or(self
+            .previous
+            .as_ref()
+            .map(|(id, info, view)| (id, info, view)));
         Frame {
             title: name.unwrap_or_else(|| NO_FILE_TITLE.to_owned()),
             position: self.folder.as_ref().map(FolderList::position),
-            image: self
-                .full
-                .as_ref()
-                .or(self.shown.as_ref())
-                .map(|(id, info)| FrameImage {
-                    id: *id,
-                    dest: snap(
-                        self.view.image_rect(info.full, self.viewport),
-                        info.decoded,
-                        self.view.rotation,
-                    ),
-                    rotation: self.view.rotation,
-                    checkerboard: info.has_alpha,
-                }),
+            image: image.map(|(id, info, view)| FrameImage {
+                id: *id,
+                dest: snap(
+                    view.image_rect(info.full, self.viewport),
+                    info.decoded,
+                    view.rotation,
+                ),
+                rotation: view.rotation,
+                checkerboard: info.has_alpha,
+            }),
             message,
             controls: self.controls_visible.then(|| Controls {
                 hovered: self.hovered,
@@ -506,6 +510,7 @@ impl Viewer {
             self.preload.take().map(|p| p.id),
             self.shown.take().map(|(id, _)| id),
             self.full.take().map(|(id, _)| id),
+            self.previous.take().map(|(id, ..)| id),
         ]
         .into_iter()
         .flatten()
@@ -513,10 +518,18 @@ impl Viewer {
         .collect()
     }
 
-    /// Drops everything about the previous image and starts on the current file: with
-    /// its `adopted` preload, at once if that has arrived, or else a new decode.
+    /// Drops everything about the previous file but its display-size image, and starts on
+    /// the current one: with its `adopted` preload, at once if that has arrived, or else a
+    /// new decode. An animation stands still until it goes.
     fn show_current(&mut self, adopted: Option<Preload>) -> Vec<Effect> {
+        let animated = self.animated();
+        let shown = self.shown.take().map(|(id, info)| (id, info, self.view));
+        let previous = shown.or(self.previous.take());
         let mut effects = self.discard_all();
+        self.previous = previous;
+        if animated {
+            effects.push(Effect::SetPlaying(false));
+        }
         self.full_requested = false;
         self.view = View::new();
         self.error = None;
@@ -589,7 +602,8 @@ impl Viewer {
         } else {
             return vec![Effect::Discard(id)];
         };
-        let mut effects = Vec::new();
+        let previous = self.previous.take().map(|(id, ..)| Effect::Discard(id));
+        let mut effects = Vec::from_iter(previous);
         match result {
             Ok(info) if is_full => self.full = Some((id, info)),
             Ok(info) => {
@@ -636,7 +650,7 @@ impl Viewer {
         }
     }
 
-    /// Whether a display decode now would come out notably bigger than the one shown,
+    /// Whether a display decode now would come out bigger than the one shown,
     /// or nothing was requested yet.
     fn needs_display_decode(&self) -> bool {
         if display_max(self.viewport, self.view.rotation).is_none() {
@@ -665,7 +679,7 @@ impl Viewer {
         effects
     }
 
-    /// Whether the view shows the image notably bigger than its display-size decode.
+    /// Whether the view shows the image bigger than its display-size decode.
     fn wants_full(&self) -> bool {
         self.shown.as_ref().is_some_and(|(_, info)| {
             !info.animated
@@ -674,11 +688,13 @@ impl Viewer {
         })
     }
 
-    /// Whether the shown image at `scale` is notably bigger than its decode.
+    /// Whether the shown image at `scale` is bigger than its decode, by more than the pixel
+    /// that rounding can make.
     fn shown_bigger_than_decoded(&self, scale: f32) -> bool {
-        self.shown.as_ref().is_some_and(|(_, info)| {
-            scale * info.full.w as f32 > info.decoded.w as f32 * REDECODE_SLACK
-        })
+        let side = |size: PixelSize| size.w.max(size.h) as f32;
+        self.shown
+            .as_ref()
+            .is_some_and(|(_, info)| scale * side(info.full) > side(info.decoded) + 1.0)
     }
 
     /// Requests full resolution if the view needs it and it wasn't asked for yet.
@@ -832,11 +848,7 @@ impl Viewer {
         };
         match command {
             Command::Copy => vec![Effect::CopyImage(current)],
-            Command::CopyPath => {
-                let mut effects = vec![Effect::CopyPath(current)];
-                effects.extend(self.notify("Path copied".to_owned()));
-                effects
-            }
+            Command::CopyPath => vec![Effect::CopyPath(current)],
             Command::ShowInExplorer => vec![Effect::ShowInExplorer(current)],
             Command::ToggleInfo => {
                 if self.info_open {

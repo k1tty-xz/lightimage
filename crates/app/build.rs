@@ -1,5 +1,5 @@
 //! Embeds the manifest (DPI awareness, UTF-8 code page, long paths), the icon and the
-//! version info into the program file.
+//! version info into the program file, and into the tests, which create its window.
 
 fn main() {
     println!("cargo:rerun-if-changed=resources/app.rc");
@@ -13,9 +13,8 @@ fn main() {
         env!("CARGO_PKG_VERSION_MINOR"),
         env!("CARGO_PKG_VERSION_PATCH")
     );
-    embed_resource::compile_for(
+    embed_resource::compile_for_everything(
         "resources/app.rc",
-        ["lightimage"],
         [
             format!("VERSION_STR=\"{version}\""),
             format!("VERSION_NUM={numeric},0"),

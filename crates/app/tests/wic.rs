@@ -179,6 +179,21 @@ fn unicode_path() {
     assert_eq!(img.size, size(8, 6));
 }
 
+/// WIC opens no path over 260 characters by name, unless the registry allows it.
+#[test]
+fn long_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = (0..5).fold(dir.path().to_path_buf(), |path, _| {
+        path.join("d".repeat(60))
+    });
+    std::fs::create_dir_all(&deep).unwrap();
+    let path = write_png(&deep, "a.png", &RgbImage::from_pixel(8, 6, Rgb([0, 0, 0])));
+    assert!(path.as_os_str().len() > 300);
+    let (img, _) = decode_ok(&path, Some(size(100, 100)), MAX_TEXTURE);
+    assert_eq!(img.size, size(8, 6));
+    assert_eq!(read_info(&path).pixel_size, Some(size(8, 6)));
+}
+
 #[test]
 fn transparent_png_has_alpha() {
     let dir = tempfile::tempdir().unwrap();

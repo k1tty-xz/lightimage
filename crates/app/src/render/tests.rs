@@ -238,6 +238,7 @@ fn one_to_one_at_every_dpi_and_rotation() {
                     draw_image(
                         dc,
                         &image,
+                        rect(0, 0, 64, 64),
                         rect(dest.0, dest.1, tw, th),
                         rotation,
                         None,
@@ -257,6 +258,36 @@ fn one_to_one_at_every_dpi_and_rotation() {
 }
 
 #[test]
+fn zoomed_image_stays_out_of_the_title_bar() {
+    let canvas = Canvas::new(64, 64);
+    let image = canvas.image(1, 1, &[[0x10, 0x20, 0x30, 0xFF]]);
+    let checkerboard = Checkerboard::new(&canvas.dc).unwrap();
+    let title_bar = 20;
+    // Zoomed in: larger than the canvas on every side.
+    let dest = Rect {
+        x: -50.0,
+        y: -50.0,
+        w: 200.0,
+        h: 200.0,
+    };
+    for dpi in DPIS {
+        for rotation in ROTATIONS {
+            let actual = canvas.draw(dpi, |dc| {
+                // SAFETY: inside BeginDraw/EndDraw; every resource is on this device.
+                unsafe {
+                    let area = rect(0, title_bar, 64, 64 - title_bar);
+                    draw_image(dc, &image, area, dest, rotation, Some(&checkerboard), dpi);
+                }
+            });
+            for ((x, y), [.., alpha]) in coords(64, 64).zip(actual) {
+                let expected = if y < title_bar { 0 } else { 0xFF };
+                assert_eq!(alpha, expected, "({x}, {y}) at {dpi} DPI, {rotation:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn opaque_image_never_shows_the_checkerboard() {
     let canvas = Canvas::new(64, 48);
     let source = noise(SRC_W, SRC_H, 0x9E37_79B9);
@@ -270,6 +301,7 @@ fn opaque_image_never_shows_the_checkerboard() {
                 draw_image(
                     dc,
                     &image,
+                    rect(0, 0, canvas.size.w, canvas.size.h),
                     rect(AT.0, AT.1, SRC_W, SRC_H),
                     Rotation::R0,
                     Some(&checkerboard),
@@ -318,6 +350,7 @@ fn transparent_pixels_show_the_checkerboard_only_there() {
                 draw_image(
                     dc,
                     &image,
+                    rect(0, 0, canvas.size.w, canvas.size.h),
                     rect(AT.0, AT.1, SRC_W, SRC_H),
                     Rotation::R0,
                     Some(&checkerboard),
@@ -376,7 +409,7 @@ fn panes_leave_the_photo_outside_them_untouched() {
         let actual = canvas.draw(dpi, |dc| {
             // SAFETY: inside BeginDraw/EndDraw; every resource is on this device.
             unsafe {
-                draw_image(dc, &image, dest, Rotation::R0, None, dpi);
+                draw_image(dc, &image, dest, dest, Rotation::R0, None, dpi);
                 draw_panes(dc, &brush, &panes, scale);
             }
         });

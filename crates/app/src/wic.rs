@@ -1,5 +1,7 @@
 //! Decoding with the Windows Imaging Component, straight to display size.
 
+use std::fs::File;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 
@@ -8,7 +10,7 @@ use lightimage_core::geometry::{PixelSize, decode_bound, fit_within};
 use lightimage_core::orientation::Orientation;
 use lightimage_formats::pixels::CpuImage;
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, HGLOBAL, WINCODEC_ERR_BADHEADER,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HGLOBAL, WINCODEC_ERR_BADHEADER,
     WINCODEC_ERR_BADIMAGE, WINCODEC_ERR_COMPONENTNOTFOUND, WINCODEC_ERR_STREAMREAD,
     WINCODEC_ERR_UNSUPPORTEDOPERATION,
 };
@@ -30,7 +32,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STATSTG,
 };
 use windows::Win32::System::Variant::{VT_LPSTR, VT_LPWSTR, VT_UI2};
-use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, w};
+use windows::core::{GUID, HRESULT, Interface, PCWSTR, w};
 
 use crate::shell::Global;
 
@@ -62,7 +64,8 @@ fn decode_wic(path: &Path, bound: PixelSize) -> windows::core::Result<(CpuImage,
     // what CopyPixels writes for the whole `target.w` × `target.h` image.
     unsafe {
         let factory = factory()?;
-        let frame = open_frame(&factory, path)?;
+        // Dropped in reverse order: the file after everything that reads from it.
+        let (_file, frame) = open_frame(&factory, path)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&raw mut w, &raw mut h)?;
         let o = Orientation::from_exif(orientation(&frame));
@@ -238,7 +241,7 @@ fn write_png(stream: &IStream, size: PixelSize, bgra: &[u8]) -> windows::core::R
 /// and `System.Photo.CameraModel` strings, which any codec with EXIF-like metadata answers.
 #[must_use]
 pub fn read_info(path: &Path) -> (Option<String>, Option<String>, Option<PixelSize>) {
-    let Ok(frame) = factory().and_then(|factory| open_frame(&factory, path)) else {
+    let Ok((_file, frame)) = factory().and_then(|factory| open_frame(&factory, path)) else {
         return (None, None, None);
     };
     // The EXIF tag DateTimeOriginal is 0x9003 = 36867.
@@ -258,22 +261,25 @@ pub fn read_info(path: &Path) -> (Option<String>, Option<String>, Option<PixelSi
     )
 }
 
-/// The first frame of `path`.
+/// The first frame of `path`, with the file it is read from, which must stay open for as
+/// long as the frame is used. WIC itself would open no path over 260 characters.
 fn open_frame(
     factory: &IWICImagingFactory,
     path: &Path,
-) -> windows::core::Result<IWICBitmapFrameDecode> {
-    // SAFETY: plain COM calls on the caller's initialized COM thread.
-    unsafe {
+) -> windows::core::Result<(File, IWICBitmapFrameDecode)> {
+    let file = File::open(path)?;
+    // SAFETY: plain COM calls on the caller's initialized COM thread. The handle is open,
+    // and stays so while the decoder lives: the caller drops the frame first.
+    let frame = unsafe {
         factory
-            .CreateDecoderFromFilename(
-                &HSTRING::from(path),
-                None,
-                GENERIC_READ,
+            .CreateDecoderFromFileHandle(
+                file.as_raw_handle() as usize,
+                ptr::null(),
                 WICDecodeMetadataCacheOnDemand,
             )?
-            .GetFrame(0)
-    }
+            .GetFrame(0)?
+    };
+    Ok((file, frame))
 }
 
 /// The value at metadata query `name` of `frame`.
