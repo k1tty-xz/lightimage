@@ -561,15 +561,15 @@ mod tests {
     fn photo_decoded_before_the_graphics_start_is_shown_and_not_decoded_again() {
         let dir = tempfile::tempdir().unwrap();
         let photo = dir.path().join("photo.png");
-        image::RgbImage::new(4000, 3000).save(&photo).unwrap();
+        image::RgbImage::new(800, 600).save(&photo).unwrap();
         let placement = WINDOWPLACEMENT {
             length: size_of_u32::<WINDOWPLACEMENT>(),
             showCmd: SW_SHOWMAXIMIZED.0.cast_unsigned(),
             rcNormalPosition: RECT {
                 left: 100,
                 top: 100,
-                right: 900,
-                bottom: 700,
+                right: 500,
+                bottom: 400,
             },
             ..Default::default()
         };
