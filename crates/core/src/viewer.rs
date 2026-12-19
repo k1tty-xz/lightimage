@@ -67,6 +67,8 @@ pub struct Viewer {
     /// The full-detail image, drawn over `shown` while it is here. `shown` stays, so
     /// releasing this one leaves an image to draw at once.
     full: Option<(RequestId, DecodedInfo)>,
+    /// The file before's image and its view, drawn until the current file's arrives.
+    previous: Option<(RequestId, DecodedInfo, View)>,
     /// Whether the window is minimized.
     minimized: bool,
     /// Whether memory was released in this minimized period. Full resolution and the
@@ -131,6 +133,7 @@ impl Viewer {
             full_requested: false,
             shown: None,
             full: None,
+            previous: None,
             minimized: false,
             released: false,
             error: None,
@@ -337,23 +340,24 @@ impl Viewer {
             (_, None) => Some(EMPTY_MESSAGE.to_owned()),
             (None, Some(_)) => None,
         };
+        let current = self.full.as_ref().or(self.shown.as_ref());
+        let image = current.map(|(id, info)| (id, info, &self.view)).or(self
+            .previous
+            .as_ref()
+            .map(|(id, info, view)| (id, info, view)));
         Frame {
             title: name.unwrap_or_else(|| NO_FILE_TITLE.to_owned()),
             position: self.folder.as_ref().map(FolderList::position),
-            image: self
-                .full
-                .as_ref()
-                .or(self.shown.as_ref())
-                .map(|(id, info)| FrameImage {
-                    id: *id,
-                    dest: snap(
-                        self.view.image_rect(info.full, self.viewport),
-                        info.decoded,
-                        self.view.rotation,
-                    ),
-                    rotation: self.view.rotation,
-                    checkerboard: info.has_alpha,
-                }),
+            image: image.map(|(id, info, view)| FrameImage {
+                id: *id,
+                dest: snap(
+                    view.image_rect(info.full, self.viewport),
+                    info.decoded,
+                    view.rotation,
+                ),
+                rotation: view.rotation,
+                checkerboard: info.has_alpha,
+            }),
             message,
             controls: self.controls_visible.then(|| Controls {
                 hovered: self.hovered,
@@ -504,6 +508,7 @@ impl Viewer {
             self.preload.take().map(|p| p.id),
             self.shown.take().map(|(id, _)| id),
             self.full.take().map(|(id, _)| id),
+            self.previous.take().map(|(id, ..)| id),
         ]
         .into_iter()
         .flatten()
@@ -511,10 +516,18 @@ impl Viewer {
         .collect()
     }
 
-    /// Drops everything about the previous image and starts on the current file: with
-    /// its `adopted` preload, at once if that has arrived, or else a new decode.
+    /// Drops everything about the previous file but its display-size image, and starts on
+    /// the current one: with its `adopted` preload, at once if that has arrived, or else a
+    /// new decode. An animation stands still until it goes.
     fn show_current(&mut self, adopted: Option<Preload>) -> Vec<Effect> {
+        let animated = self.animated();
+        let shown = self.shown.take().map(|(id, info)| (id, info, self.view));
+        let previous = shown.or(self.previous.take());
         let mut effects = self.discard_all();
+        self.previous = previous;
+        if animated {
+            effects.push(Effect::SetPlaying(false));
+        }
         self.full_requested = false;
         self.view = View::new();
         self.error = None;
@@ -587,7 +600,8 @@ impl Viewer {
         } else {
             return vec![Effect::Discard(id)];
         };
-        let mut effects = Vec::new();
+        let previous = self.previous.take().map(|(id, ..)| Effect::Discard(id));
+        let mut effects = Vec::from_iter(previous);
         match result {
             Ok(info) if is_full => self.full = Some((id, info)),
             Ok(info) => {
