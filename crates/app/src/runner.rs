@@ -197,9 +197,11 @@ impl Runner {
             Effect::ShowOpenDialog => self.defer(Deferred::OpenDialog),
             Effect::ShowInExplorer(path) => self.defer(Deferred::ShowInExplorer(path)),
             Effect::CopyImage(path) => self.worker.copy(path),
-            // The viewer has already said "Path copied"; a failure (another window has
-            // the clipboard open) only leaves the clipboard as it was.
-            Effect::CopyPath(path) => _ = shell::copy_path(self.window.hwnd(), &path),
+            // Fails when another window has the clipboard open.
+            Effect::CopyPath(path) => {
+                let copied = shell::copy_path(self.window.hwnd(), &path).is_ok();
+                self.handle(Event::PathCopied(copied));
+            }
             Effect::ReadInfo(path) => {
                 spawn_info(self.window.hwnd(), Arc::clone(&self.results), path);
             }

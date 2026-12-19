@@ -804,7 +804,7 @@ fn nav_hidden_at_ends() {
 #[test]
 fn notice_lasts_2500ms() {
     let mut v = browsing(&["a.jpg", "b.jpg"]);
-    let effects = cmd(&mut v, Command::CopyPath);
+    let effects = v.handle(Event::PathCopied(true));
     // The clock starts at the next tick, which is due at once.
     assert!(effects.contains(&Effect::ScheduleTick { at_ms: 0 }));
     assert_eq!(v.handle(Event::Tick { now_ms: 7000 }), tick(9500));
@@ -828,9 +828,20 @@ fn copy_notices() {
         result: Err("out of memory".to_owned()),
     });
     assert_eq!(v.frame().notice.as_deref(), Some("Couldn't copy the image"));
-    let effects = cmd(&mut v, Command::CopyPath);
-    assert_eq!(effects[0], Effect::CopyPath(file("a.jpg")));
+}
+
+#[test]
+fn copy_path_notice_says_what_came_of_it() {
+    let mut v = browsing(&["a.jpg"]);
+    assert_eq!(
+        cmd(&mut v, Command::CopyPath),
+        [Effect::CopyPath(file("a.jpg"))]
+    );
+    assert_eq!(v.frame().notice, None);
+    v.handle(Event::PathCopied(true));
     assert_eq!(v.frame().notice.as_deref(), Some("Path copied"));
+    v.handle(Event::PathCopied(false));
+    assert_eq!(v.frame().notice.as_deref(), Some("Couldn't copy the path"));
 }
 
 #[test]

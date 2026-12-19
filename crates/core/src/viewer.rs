@@ -240,6 +240,8 @@ impl Viewer {
                 Ok(()) => "Image copied".to_owned(),
                 Err(_) => "Couldn't copy the image".to_owned(),
             }),
+            Event::PathCopied(true) => self.notify("Path copied".to_owned()),
+            Event::PathCopied(false) => self.notify("Couldn't copy the path".to_owned()),
             Event::FullscreenChanged(on) => {
                 self.fullscreen = on;
                 vec![Effect::Redraw]
@@ -846,11 +848,7 @@ impl Viewer {
         };
         match command {
             Command::Copy => vec![Effect::CopyImage(current)],
-            Command::CopyPath => {
-                let mut effects = vec![Effect::CopyPath(current)];
-                effects.extend(self.notify("Path copied".to_owned()));
-                effects
-            }
+            Command::CopyPath => vec![Effect::CopyPath(current)],
             Command::ShowInExplorer => vec![Effect::ShowInExplorer(current)],
             Command::ToggleInfo => {
                 if self.info_open {
